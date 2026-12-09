@@ -60,6 +60,25 @@ Replies are ephemeral, so only the person who ran the command sees them.
   - Each run logs who ran it and what was deleted.
   - Logs are kept for 14 days.
 - **Infrastructure as code.** Everything lives in one CloudFormation stack. CI checks that the template is in sync with `src/`.
+- **Keyless continuous deployment.** See below.
+
+## CI/CD
+
+```mermaid
+flowchart LR
+    P[push to main] --> V[validate<br>syntax, template drift, cfn-lint]
+    V -- pass --> D[deploy job<br>environment: production]
+    D -- GitHub OIDC token --> STS[AWS STS]
+    STS -- 1h credentials --> GR[github-deploy-nc2 role]
+    GR -- PassRole --> CFN[CloudFormation<br>as cfn-exec-nc2]
+    CFN --> S[nc2-archive-janitor stack]
+```
+
+- **No AWS keys stored anywhere.** The deploy job trades a GitHub OIDC token for temporary credentials.
+- **Narrow trust policy.** The deploy role trusts only `repo:pberhe/nc2-league-ops:environment:production`, and the `production` environment accepts deployments only from `main`. Pull requests and other branches run validation but can't assume the role.
+- **Split privileges.** The deploy role can only create and execute change sets on this one stack and pass one role. CloudFormation does the actual work as `cfn-exec-nc2`, which is scoped to `nc2-*` Lambdas, roles, log groups, alarms and the alert topic. It can attach only the basic Lambda execution managed policy.
+- **One deploy at a time.** A concurrency group serializes deploys. `--no-fail-on-empty-changeset` keeps docs-only commits green.
+- **Rollback** is `git revert` plus a push. CloudFormation also rolls back automatically if a stack update fails.
 
 ## Cost
 
@@ -81,7 +100,7 @@ scripts/build_template.py   # injects src/ into the template as inline Lambda co
 scripts/deploy.sh           # build + deploy + register the slash command
 infra/template.json         # generated CloudFormation template (committed so it can be reviewed)
 docs/runbook.md             # advance-day procedure and alert response
-.github/workflows/ci.yml    # syntax checks, template drift check, cfn-lint
+.github/workflows/ci.yml    # validate on every push; deploy main to AWS via OIDC
 ```
 
 ## Deploy your own
@@ -104,7 +123,7 @@ Prerequisites: an AWS account, the AWS CLI, Python 3, and a Discord application 
 
 - [x] `/advance-prep` archive cleanup
 - [x] Error alarms with email alerts
-- [ ] `/nextadvance`: next advance time in PT, CT and ET from the league's 48-hour rolling schedule
-- [ ] Weekly commissioner report (games played and unplayed, open teams, new members)
+- [x] Keyless CD from GitHub Actions (OIDC)
+- [ ] Weekly commissioner report (new members, open teams, inactive owners)
 - [ ] Madden Companion App export pipeline (API → S3 → DynamoDB) for stats and power rankings
 - [ ] SLO dashboard: archive cleared before import on 99% of advances

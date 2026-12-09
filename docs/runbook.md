@@ -42,6 +42,13 @@ If Discord shows **"This interaction failed"** but there's no alarm, Discord cou
 If the bot is down, use Neon's command:
 `/channels delete-games category:Game Archive delete_category:False`
 
+## Deploys and rollback
+
+- Every push to `main` deploys automatically after validation passes. Watch it under **Actions** in GitHub.
+- **Roll back:** run `git revert <bad commit>` and push. The pipeline deploys the previous version.
+- **Failed stack update:** CloudFormation rolls back by itself. The run log shows the failing resource and reason.
+- **`Not authorized to perform sts:AssumeRoleWithWebIdentity`:** the job didn't run in the `production` environment from `main`, or the trust policy on `github-deploy-nc2` changed.
+
 ## Rotating the bot token
 
 1. In the Developer Portal, go to **Bot → Reset Token**.

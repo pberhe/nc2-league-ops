@@ -1,5 +1,11 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -21,3 +27,34 @@ jobs:
         run: |
           pip install cfn-lint
           cfn-lint infra/template.json
+
+  deploy:
+    # Only main deploys, only after validation passes, one deploy at a time.
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write   # lets the job request a GitHub OIDC token for AWS
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assume AWS deploy role via OIDC (no stored keys)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gha-${{ github.run_id }}
+      - name: Deploy stack and register slash command
+        env:
+          GUILD_ID: ${{ vars.DISCORD_GUILD_ID }}
+          APP_ID: ${{ vars.DISCORD_APP_ID }}
+          PUBLIC_KEY: ${{ vars.DISCORD_PUBLIC_KEY }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+          CFN_ROLE_ARN: ${{ vars.CFN_EXEC_ROLE_ARN }}
+        run: ./scripts/deploy.sh
