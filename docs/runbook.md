@@ -2,9 +2,8 @@
 
 ## Advance-day procedure
 
-1. In NC2, run `/clear-archive` (Preview). Check that the list contains only last week's game channels.
-2. Run `/clear-archive mode: Delete`. Wait for **"Archive is clear. Press Import in Neon."**
-3. Press **Import** in NeonSportz. Neon moves the current week's channels into Game Archive and creates the new week's channels.
+1. In NC2, run `/clear-archive`. Wait for **"Archive is clear. Press Import in Neon."** (Use `mode: Preview` first if you want to see the list without deleting.)
+2. Press **Import** in NeonSportz. Neon moves the current week's channels into Game Archive and creates the new week's channels.
 
 ## Alerts
 
@@ -26,7 +25,7 @@ aws logs tail /aws/lambda/nc2-archive-janitor --since 1h --region us-west-2
 | `Safety stop: N channels is over MAX_DELETES` | Unexpectedly many channels in the archive | Check them manually, then raise `MaxDeletes` if that was expected |
 | `rate limited` | A Discord-side rate limit that persisted | Wait a few minutes and rerun |
 
-A failed cleanup is never retried automatically. Rerunning `/clear-archive mode: Delete` is safe: it only deletes what is still in the category.
+A failed cleanup is never retried automatically. Rerunning `/clear-archive` is safe: it only deletes what is still in the category.
 
 ### `nc2-interactions-errors`
 The endpoint crashed. This is usually a code or deploy problem. Check the logs:

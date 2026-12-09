@@ -32,14 +32,14 @@ flowchart LR
 
 | Command | What happens |
 |---|---|
-| `/clear-archive` or `mode: Preview` | Lists the channels in Game Archive. Deletes nothing. |
-| `/clear-archive mode: Delete` | Deletes every channel in Game Archive and reports the result. |
+| `/clear-archive` | Deletes every channel in Game Archive and reports what it removed. |
+| `/clear-archive mode: Preview` | Lists the channels in Game Archive. Deletes nothing. |
 
 Replies are ephemeral, so only the person who ran the command sees them.
 
 ## Reliability and security practices
 
-- **Safe by default.** The Janitor runs as a dry run unless it's explicitly told to delete.
+- **One-step for the commissioner, safe for everything else.** `/clear-archive` deletes in one step. Any invocation that doesn't come from the slash command (console, tests, scripts) is a dry run unless it explicitly asks to delete.
 - **Blast-radius limits.**
   - It only touches channels inside the one category named in `ArchiveCategory`.
   - It refuses to run if there isn't exactly one category with that name.

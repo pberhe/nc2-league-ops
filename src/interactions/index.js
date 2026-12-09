@@ -16,7 +16,7 @@ exports.handler=async ev=>{
   if(i.type!==2||i.data.name!=='clear-archive')return say('Unknown command.');
   if(i.guild_id!==E.GUILD_ID)return say('Not available in this server.');
   if(!(BigInt(i.member?.permissions||'0')&16n))return say('You need Manage Channels to use this.');
-  const mode=(i.data.options||[]).find(o=>o.name==='mode')?.value||'preview';
+  const mode=(i.data.options||[]).find(o=>o.name==='mode')?.value||'delete';
   await lam.send(new InvokeCommand({FunctionName:E.JANITOR,InvocationType:'Event',
     Payload:JSON.stringify({dry_run:mode!=='delete',interaction_token:i.token,user:i.member?.user?.username})}));
   return ok({type:5,data:{flags:64}});

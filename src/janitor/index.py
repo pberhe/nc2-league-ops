@@ -31,8 +31,8 @@ def call(m, p, body=None):
 
 CMD = [{"name": "clear-archive", "description": "Delete last week's game channels from Game Archive (run before importing)",
         "default_member_permissions": "16",
-        "options": [{"type": 3, "name": "mode", "description": "Preview (default) lists channels; Delete removes them",
-                     "choices": [{"name": "Preview", "value": "preview"}, {"name": "Delete", "value": "delete"}]}]}]
+        "options": [{"type": 3, "name": "mode", "description": "Delete (default) removes the channels; Preview only lists them",
+                     "choices": [{"name": "Delete", "value": "delete"}, {"name": "Preview", "value": "preview"}]}]}]
 
 
 def cleanup(dry):
@@ -61,7 +61,7 @@ def msg(o):
     ls = "\n".join("- " + n for n in o["channels"][:40])
     if o["dry_run"]:
         s = f"**Preview:** {o['found']} channel(s) in Game Archive would be deleted.\n{ls}"
-        return s + ("\nRun `/clear-archive mode:Delete` to delete them." if o["found"] else "\nNothing to clean. Go ahead and import.")
+        return s + ("\nRun `/clear-archive` to delete them." if o["found"] else "\nNothing to clean. Go ahead and import.")
     s = f"**Deleted {len(o['deleted'])} of {o['found']}** Game Archive channel(s)."
     if o["failed"]:
         return s + "\nFailed:\n" + "\n".join(o["failed"])[:1500]
