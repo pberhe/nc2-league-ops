@@ -1,0 +1,389 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "NC2 League Ops: Discord /advance-prep slash command that clears the Game Archive category",
+  "Parameters": {
+    "GuildId": {
+      "Type": "String",
+      "Description": "Discord server (guild) ID"
+    },
+    "AppId": {
+      "Type": "String",
+      "Description": "Discord application ID"
+    },
+    "PublicKey": {
+      "Type": "String",
+      "Description": "Discord application public key (hex)"
+    },
+    "BotTokenParam": {
+      "Type": "String",
+      "Default": "/nc2/discord/bot-token",
+      "Description": "SSM SecureString parameter holding the bot token"
+    },
+    "ArchiveCategory": {
+      "Type": "String",
+      "Default": "Game Archive"
+    },
+    "MaxDeletes": {
+      "Type": "Number",
+      "Default": 40,
+      "Description": "Safety stop for a single cleanup"
+    },
+    "AlertEmail": {
+      "Type": "String",
+      "Description": "Where failure alerts are emailed"
+    }
+  },
+  "Resources": {
+    "JanitorRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "nc2-janitor-exec-role",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+        ],
+        "Tags": [
+          {
+            "Key": "project",
+            "Value": "nc2-league-ops"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "read-bot-token",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "ssm:GetParameter",
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${BotTokenParam}"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "kms:Decrypt",
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "kms:ViaService": {
+                        "Fn::Sub": "ssm.${AWS::Region}.amazonaws.com"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "Logs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": "/aws/lambda/nc2-archive-janitor",
+        "RetentionInDays": 14
+      }
+    },
+    "Fn": {
+      "Type": "AWS::Lambda::Function",
+      "DependsOn": "Logs",
+      "Properties": {
+        "FunctionName": "nc2-archive-janitor",
+        "Runtime": "python3.13",
+        "Handler": "index.handler",
+        "Role": {
+          "Fn::GetAtt": [
+            "JanitorRole",
+            "Arn"
+          ]
+        },
+        "Timeout": 120,
+        "MemorySize": 128,
+        "Architectures": [
+          "arm64"
+        ],
+        "Tags": [
+          {
+            "Key": "project",
+            "Value": "nc2-league-ops"
+          }
+        ],
+        "Description": "Deletes channels in the Game Archive category (dry_run by default)",
+        "Environment": {
+          "Variables": {
+            "TOKEN_PARAM": {
+              "Ref": "BotTokenParam"
+            },
+            "GUILD_ID": {
+              "Ref": "GuildId"
+            },
+            "APP_ID": {
+              "Ref": "AppId"
+            },
+            "ARCHIVE_CATEGORY": {
+              "Ref": "ArchiveCategory"
+            },
+            "MAX_DELETES": {
+              "Ref": "MaxDeletes"
+            }
+          }
+        },
+        "Code": {
+          "ZipFile": "import json, os, time, urllib.request, urllib.error, boto3\nAPI = \"https://discord.com/api/v10\"\nE = os.environ\n_tok = None\n\n\ndef tok():\n    global _tok\n    if _tok is None:\n        _tok = boto3.client(\"ssm\").get_parameter(Name=E[\"TOKEN_PARAM\"], WithDecryption=True)[\"Parameter\"][\"Value\"]\n    return _tok\n\n\ndef call(m, p, body=None):\n    for _ in range(5):\n        h = {\"Authorization\": \"Bot \" + tok(), \"User-Agent\": \"DiscordBot (nc2-janitor, 1.1)\",\n             \"X-Audit-Log-Reason\": \"NC2 Janitor\", \"Content-Type\": \"application/json\"}\n        req = urllib.request.Request(API + p, method=m, headers=h, data=json.dumps(body).encode() if body is not None else None)\n        try:\n            with urllib.request.urlopen(req, timeout=10) as r:\n                b = r.read()\n                return json.loads(b) if b else None\n        except urllib.error.HTTPError as e:\n            raw = e.read()\n            if e.code == 429:\n                time.sleep(float(json.loads(raw or b\"{}\").get(\"retry_after\", 1)) + 0.25)\n                continue\n            raise RuntimeError(f\"{m} {p} -> HTTP {e.code}: {raw[:200]!r}\")\n    raise RuntimeError(f\"{m} {p} rate limited\")\n\n\nCMD = [{\"name\": \"advance-prep\", \"description\": \"Clear Game Archive before importing the next week\",\n        \"default_member_permissions\": \"16\",\n        \"options\": [{\"type\": 3, \"name\": \"mode\", \"description\": \"Preview (default) lists channels; Delete removes them\",\n                     \"choices\": [{\"name\": \"Preview\", \"value\": \"preview\"}, {\"name\": \"Delete\", \"value\": \"delete\"}]}]}]\n\n\ndef cleanup(dry):\n    g = E[\"GUILD_ID\"]\n    cn = E.get(\"ARCHIVE_CATEGORY\", \"Game Archive\").lower()\n    chans = call(\"GET\", f\"/guilds/{g}/channels\")\n    cats = [c for c in chans if c[\"type\"] == 4 and c[\"name\"].strip().lower() == cn]\n    if len(cats) != 1:\n        raise RuntimeError(f\"Expected 1 '{cn}' category, found {len(cats)}\")\n    t = sorted([c for c in chans if c.get(\"parent_id\") == cats[0][\"id\"]], key=lambda c: c.get(\"position\", 0))\n    out = {\"found\": len(t), \"channels\": [c[\"name\"] for c in t], \"dry_run\": dry, \"deleted\": [], \"failed\": []}\n    if dry:\n        return out\n    if len(t) > int(E.get(\"MAX_DELETES\", \"40\")):\n        raise RuntimeError(f\"Safety stop: {len(t)} channels is over MAX_DELETES\")\n    for c in t:\n        try:\n            call(\"DELETE\", f\"/channels/{c['id']}\")\n            out[\"deleted\"].append(c[\"name\"])\n        except Exception as e:\n            out[\"failed\"].append(f\"{c['name']}: {e}\")\n    return out\n\n\ndef msg(o):\n    ls = \"\\n\".join(\"- \" + n for n in o[\"channels\"][:40])\n    if o[\"dry_run\"]:\n        s = f\"**Preview:** {o['found']} channel(s) in Game Archive would be deleted.\\n{ls}\"\n        return s + (\"\\nRun `/advance-prep mode:Delete` to delete them.\" if o[\"found\"] else \"\\nNothing to clean. Go ahead and import.\")\n    s = f\"**Deleted {len(o['deleted'])} of {o['found']}** Game Archive channel(s).\"\n    if o[\"failed\"]:\n        return s + \"\\nFailed:\\n\" + \"\\n\".join(o[\"failed\"])[:1500]\n    return s + \"\\nArchive is clear. Press Import in Neon.\"\n\n\ndef handler(ev, ctx):\n    ev = ev or {}\n    if ev.get(\"action\") == \"register\":\n        return call(\"PUT\", f\"/applications/{E['APP_ID']}/guilds/{E['GUILD_ID']}/commands\", CMD)\n    itok = ev.get(\"interaction_token\")\n    try:\n        o = cleanup(ev.get(\"dry_run\", True))\n        text, err = msg(o), bool(o[\"failed\"])\n    except Exception as e:\n        o, text, err = {\"error\": str(e)}, f\"Janitor error: {e}\"[:1900], True\n    print(json.dumps({\"user\": ev.get(\"user\"), **o}))\n    if itok:\n        call(\"PATCH\", f\"/webhooks/{E['APP_ID']}/{itok}/messages/@original\", {\"content\": text[:1990]})\n    if err:\n        raise RuntimeError(text)\n    return o\n"
+        }
+      }
+    },
+    "FnAsync": {
+      "Type": "AWS::Lambda::EventInvokeConfig",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "Fn"
+        },
+        "Qualifier": "$LATEST",
+        "MaximumRetryAttempts": 0
+      }
+    },
+    "IxRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "nc2-interactions-role",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+        ],
+        "Tags": [
+          {
+            "Key": "project",
+            "Value": "nc2-league-ops"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "invoke-janitor",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "lambda:InvokeFunction",
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Fn",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "IxLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": "/aws/lambda/nc2-interactions",
+        "RetentionInDays": 14
+      }
+    },
+    "Ix": {
+      "Type": "AWS::Lambda::Function",
+      "DependsOn": "IxLogs",
+      "Properties": {
+        "FunctionName": "nc2-interactions",
+        "Runtime": "nodejs22.x",
+        "Handler": "index.handler",
+        "Role": {
+          "Fn::GetAtt": [
+            "IxRole",
+            "Arn"
+          ]
+        },
+        "Timeout": 5,
+        "MemorySize": 256,
+        "Architectures": [
+          "arm64"
+        ],
+        "Tags": [
+          {
+            "Key": "project",
+            "Value": "nc2-league-ops"
+          }
+        ],
+        "Description": "Discord interactions endpoint for NC2 slash commands",
+        "Environment": {
+          "Variables": {
+            "PUBLIC_KEY": {
+              "Ref": "PublicKey"
+            },
+            "GUILD_ID": {
+              "Ref": "GuildId"
+            },
+            "JANITOR": {
+              "Ref": "Fn"
+            }
+          }
+        },
+        "Code": {
+          "ZipFile": "const c=require('crypto');\nconst {LambdaClient,InvokeCommand}=require('@aws-sdk/client-lambda');\nconst lam=new LambdaClient({});\nconst E=process.env;\nconst PK=c.createPublicKey({key:Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),Buffer.from(E.PUBLIC_KEY,'hex')]),format:'der',type:'spki'});\nconst ok=o=>({statusCode:200,headers:{'content-type':'application/json'},body:JSON.stringify(o)});\nconst say=t=>ok({type:4,data:{content:t,flags:64}});\nexports.handler=async ev=>{\n  const h=ev.headers||{};\n  const body=ev.isBase64Encoded?Buffer.from(ev.body||'','base64').toString():(ev.body||'');\n  let v=false;\n  try{v=c.verify(null,Buffer.from(h['x-signature-timestamp']+body),PK,Buffer.from(h['x-signature-ed25519'],'hex'));}catch(e){}\n  if(!v)return{statusCode:401,body:'invalid request signature'};\n  const i=JSON.parse(body);\n  if(i.type===1)return ok({type:1});\n  if(i.type!==2||i.data.name!=='advance-prep')return say('Unknown command.');\n  if(i.guild_id!==E.GUILD_ID)return say('Not available in this server.');\n  if(!(BigInt(i.member?.permissions||'0')&16n))return say('You need Manage Channels to use this.');\n  const mode=(i.data.options||[]).find(o=>o.name==='mode')?.value||'preview';\n  await lam.send(new InvokeCommand({FunctionName:E.JANITOR,InvocationType:'Event',\n    Payload:JSON.stringify({dry_run:mode!=='delete',interaction_token:i.token,user:i.member?.user?.username})}));\n  return ok({type:5,data:{flags:64}});\n};\n"
+        }
+      }
+    },
+    "IxUrl": {
+      "Type": "AWS::Lambda::Url",
+      "Properties": {
+        "TargetFunctionArn": {
+          "Fn::GetAtt": [
+            "Ix",
+            "Arn"
+          ]
+        },
+        "AuthType": "NONE"
+      }
+    },
+    "IxUrlPerm": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "Ix"
+        },
+        "Action": "lambda:InvokeFunctionUrl",
+        "Principal": "*",
+        "FunctionUrlAuthType": "NONE"
+      }
+    },
+    "IxUrlInvokePerm": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "Ix"
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "*",
+        "InvokedViaFunctionUrl": true
+      }
+    },
+    "AlertTopic": {
+      "Type": "AWS::SNS::Topic",
+      "Properties": {
+        "TopicName": "nc2-alerts",
+        "DisplayName": "NC2 Alerts",
+        "Tags": [
+          {
+            "Key": "project",
+            "Value": "nc2-league-ops"
+          }
+        ],
+        "Subscription": [
+          {
+            "Protocol": "email",
+            "Endpoint": {
+              "Ref": "AlertEmail"
+            }
+          }
+        ]
+      }
+    },
+    "JanitorErrorAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": "nc2-archive-janitor-errors",
+        "AlarmDescription": "Archive Janitor failed (Discord error, safety stop, or failed deletes). Check /aws/lambda/nc2-archive-janitor logs.",
+        "Namespace": "AWS/Lambda",
+        "MetricName": "Errors",
+        "Dimensions": [
+          {
+            "Name": "FunctionName",
+            "Value": {
+              "Ref": "Fn"
+            }
+          }
+        ],
+        "Statistic": "Sum",
+        "Period": 300,
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ]
+      }
+    },
+    "InteractionsErrorAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": "nc2-interactions-errors",
+        "AlarmDescription": "Slash command endpoint crashed. Check /aws/lambda/nc2-interactions logs.",
+        "Namespace": "AWS/Lambda",
+        "MetricName": "Errors",
+        "Dimensions": [
+          {
+            "Name": "FunctionName",
+            "Value": {
+              "Ref": "Ix"
+            }
+          }
+        ],
+        "Statistic": "Sum",
+        "Period": 300,
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "InteractionsUrl": {
+      "Description": "Paste into Discord Developer Portal > General Information > Interactions Endpoint URL",
+      "Value": {
+        "Fn::GetAtt": [
+          "IxUrl",
+          "FunctionUrl"
+        ]
+      }
+    }
+  }
+}

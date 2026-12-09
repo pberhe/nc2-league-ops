@@ -1,0 +1,23 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - name: Syntax check Lambda sources
+        run: |
+          python -m py_compile src/janitor/index.py
+          node --check src/interactions/index.js
+      - name: Template is in sync with src/
+        run: |
+          python scripts/build_template.py
+          git diff --exit-code infra/template.json
+      - name: cfn-lint
+        run: |
+          pip install cfn-lint
+          cfn-lint infra/template.json
