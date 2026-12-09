@@ -44,7 +44,7 @@ BASIC_EXEC = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 
 template = {
     "AWSTemplateFormatVersion": "2010-09-09",
-    "Description": "NC2 League Ops: Discord /advance-prep slash command that clears the Game Archive category",
+    "Description": "NC2 League Ops: Discord /clear-archive slash command that clears the Game Archive category",
     "Parameters": {
         "GuildId": {"Type": "String", "Description": "Discord server (guild) ID"},
         "AppId": {"Type": "String", "Description": "Discord application ID"},

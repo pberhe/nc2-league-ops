@@ -2,7 +2,7 @@
 
 Serverless automation on AWS for **NO CORRUPTION 2**, a Madden 27 franchise league run on Discord and NeonSportz.
 
-The first feature is **`/advance-prep`**, a Discord slash command that clears last week's game channels out of the *Game Archive* category before the commissioner imports the next week. Before this, cleanup was a manual step at every advance (about every 48 hours).
+The first feature is **`/clear-archive`**, a Discord slash command that clears last week's game channels out of the *Game Archive* category before the commissioner imports the next week. Before this, cleanup was a manual step at every advance (about every 48 hours).
 
 The whole stack is defined in one CloudFormation template and runs inside the AWS always-free tier.
 
@@ -10,7 +10,7 @@ The whole stack is defined in one CloudFormation template and runs inside the AW
 
 ```mermaid
 flowchart LR
-    U[Commissioner<br>/advance-prep] --> D[Discord]
+    U[Commissioner<br>/clear-archive] --> D[Discord]
     D -- signed HTTPS POST --> FU[Lambda function URL]
     FU --> IX[nc2-interactions<br>Node.js 22]
     IX -- verify Ed25519 signature<br>check Manage Channels --> IX
@@ -32,8 +32,8 @@ flowchart LR
 
 | Command | What happens |
 |---|---|
-| `/advance-prep` or `mode: Preview` | Lists the channels in Game Archive. Deletes nothing. |
-| `/advance-prep mode: Delete` | Deletes every channel in Game Archive and reports the result. |
+| `/clear-archive` or `mode: Preview` | Lists the channels in Game Archive. Deletes nothing. |
+| `/clear-archive mode: Delete` | Deletes every channel in Game Archive and reports the result. |
 
 Replies are ephemeral, so only the person who ran the command sees them.
 
@@ -121,7 +121,7 @@ Prerequisites: an AWS account, the AWS CLI, Python 3, and a Discord application 
 
 ## Roadmap
 
-- [x] `/advance-prep` archive cleanup
+- [x] `/clear-archive` archive cleanup
 - [x] Error alarms with email alerts
 - [x] Keyless CD from GitHub Actions (OIDC)
 - [ ] Weekly commissioner report (new members, open teams, inactive owners)

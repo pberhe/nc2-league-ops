@@ -13,7 +13,7 @@ exports.handler=async ev=>{
   if(!v)return{statusCode:401,body:'invalid request signature'};
   const i=JSON.parse(body);
   if(i.type===1)return ok({type:1});
-  if(i.type!==2||i.data.name!=='advance-prep')return say('Unknown command.');
+  if(i.type!==2||i.data.name!=='clear-archive')return say('Unknown command.');
   if(i.guild_id!==E.GUILD_ID)return say('Not available in this server.');
   if(!(BigInt(i.member?.permissions||'0')&16n))return say('You need Manage Channels to use this.');
   const mode=(i.data.options||[]).find(o=>o.name==='mode')?.value||'preview';
