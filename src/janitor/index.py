@@ -78,7 +78,7 @@ def handler(ev, ctx):
         text, err = msg(o), bool(o["failed"])
     except Exception as e:
         o, text, err = {"error": str(e)}, f"Janitor error: {e}"[:1900], True
-    print(json.dumps({"user": ev.get("user"), **o}))
+    print(json.dumps({"user": ev.get("user"), **o, "deleted_count": len(o.get("deleted", [])), "failed_count": len(o.get("failed", []))}))
     if itok:
         call("PATCH", f"/webhooks/{E['APP_ID']}/{itok}/messages/@original", {"content": text[:1990]})
     if err:

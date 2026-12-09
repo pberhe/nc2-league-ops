@@ -55,6 +55,7 @@ Replies are ephemeral, so only the person who ran the command sees them.
   - Partial failures still raise an error, so they show up in the Lambda `Errors` metric.
   - CloudWatch alarms email on any error and email again when the function recovers.
   - Async retries are disabled, so a failed delete run is never silently replayed.
+- **Measured against SLOs.** Four SLOs (95% over 28 days) with an error budget policy, a dashboard defined in the template, and alarms for each blind spot, including an hourly canary that checks Discord can still reach the endpoint. See [docs/slo.md](docs/slo.md).
 - **Audit trail.**
   - Discord audit log entries are tagged `NC2 Janitor`.
   - Each run logs who ran it and what was deleted.
@@ -76,7 +77,7 @@ flowchart LR
 
 - **No AWS keys stored anywhere.** The deploy job trades a GitHub OIDC token for temporary credentials.
 - **Narrow trust policy.** The deploy role trusts only the `production` environment of this repo. The `sub` claim it matches includes GitHub's immutable owner and repo IDs (`repo:pberhe@<owner-id>/nc2-league-ops@<repo-id>:environment:production`), so a deleted and re-created repo with the same name can't take over the role. The environment itself the `production` environment accepts deployments only from `main`. Pull requests and other branches run validation but can't assume the role.
-- **Split privileges.** The deploy role can only create and execute change sets on this one stack and pass one role. CloudFormation does the actual work as `cfn-exec-nc2`, which is scoped to `nc2-*` Lambdas, roles, log groups, alarms and the alert topic. It can attach only the basic Lambda execution managed policy.
+- **Split privileges.** The deploy role can only create and execute change sets on this one stack and pass one role. CloudFormation does the actual work as `cfn-exec-nc2`, which is scoped to `nc2-*` Lambdas, roles, log groups, alarms and the alert topic. It can attach only the basic Lambda execution managed policy. It may also manage metric filters on `nc2-*` log groups, `nc2-*` EventBridge rules and `nc2-*` dashboards.
 - **One deploy at a time.** A concurrency group serializes deploys. `--no-fail-on-empty-changeset` keeps docs-only commits green.
 - **Rollback** is `git revert` plus a push. CloudFormation also rolls back automatically if a stack update fails.
 
@@ -85,7 +86,8 @@ flowchart LR
 Everything here stays within the always-free tier:
 
 - **Lambda:** 1M requests/month free. Usage is a few hundred.
-- **CloudWatch:** 10 alarms free. This stack uses 2.
+- **CloudWatch:** 10 alarms, 10 custom metrics and 3 dashboards free. This stack uses 7 alarms, 2 custom metrics (from log metric filters) and 1 dashboard.
+- **EventBridge:** the hourly canary schedule is free; its ~720 Lambda runs a month are well inside the Lambda free tier.
 - **SNS email:** free at this volume.
 - **SSM Parameter Store:** standard parameters are free.
 
@@ -96,6 +98,9 @@ The account also has an AWS Budget that alerts at $0.01 of actual spend and at a
 ```
 src/janitor/index.py        # cleanup worker: Discord REST, dry run, safety stops, follow-up message
 src/interactions/index.js   # Discord HTTPS endpoint: signature check, authz, deferred reply
+src/canary/index.py         # hourly check that Discord can still reach the endpoint
+infra/dashboard.json        # CloudWatch dashboard body (SLO tiles, alarms, logs)
+docs/slo.md                 # SLOs, error budget policy, what each alarm covers
 scripts/build_template.py   # injects src/ into the template as inline Lambda code (4 KB limit enforced)
 scripts/deploy.sh           # build + deploy + register the slash command
 infra/template.json         # generated CloudFormation template (committed so it can be reviewed)
@@ -126,4 +131,5 @@ Prerequisites: an AWS account, the AWS CLI, Python 3, and a Discord application 
 - [x] Keyless CD from GitHub Actions (OIDC)
 - [ ] Weekly commissioner report (new members, open teams, inactive owners)
 - [ ] Madden Companion App export pipeline (API → S3 → DynamoDB) for stats and power rankings
-- [ ] SLO dashboard: archive cleared before import on 99% of advances
+- [x] SLOs, error budget and a CloudWatch dashboard as code ([docs/slo.md](docs/slo.md))
+- [x] Hourly config canary for the Discord wiring

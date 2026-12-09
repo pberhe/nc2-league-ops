@@ -1,0 +1,590 @@
+{
+ "start": "-P28D",
+ "periodOverride": "inherit",
+ "widgets": [
+  {
+   "type": "text",
+   "x": 0,
+   "y": 0,
+   "width": 24,
+   "height": 3,
+   "properties": {
+    "markdown": "# NC2 League Ops \u2014 Service Health\n**SLOs (rolling 28 days, 95% each):** `/clear-archive` answered without a 5xx \u00b7 answered in < 3 s \u00b7 cleanup run fully succeeds \u00b7 cleanup finishes in < 30 s. Set the range to **4 weeks** to read the tiles as the SLO window. Definitions: `docs/slo.md` \u00b7 Alerts: SNS `nc2-alerts` \u00b7 Runbook: `docs/runbook.md`."
+   }
+  },
+  {
+   "type": "metric",
+   "x": 0,
+   "y": 3,
+   "width": 4,
+   "height": 4,
+   "properties": {
+    "title": "Command OK % (SLO 95)",
+    "view": "singleValue",
+    "region": "${AWS::Region}",
+    "setPeriodToTimeRange": true,
+    "stat": "Sum",
+    "sparkline": false,
+    "metrics": [
+     [
+      {
+       "expression": "100*(1-FILL(u5,0)/(rq-FILL(u4,0)))",
+       "label": "Answered without 5xx",
+       "id": "s1"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "UrlRequestCount",
+      "FunctionName",
+      "nc2-interactions",
+      {
+       "stat": "Sum",
+       "id": "rq",
+       "visible": false
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Url4xxCount",
+      "FunctionName",
+      "nc2-interactions",
+      {
+       "stat": "Sum",
+       "id": "u4",
+       "visible": false
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Url5xxCount",
+      "FunctionName",
+      "nc2-interactions",
+      {
+       "stat": "Sum",
+       "id": "u5",
+       "visible": false
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "type": "metric",
+   "x": 4,
+   "y": 3,
+   "width": 4,
+   "height": 4,
+   "properties": {
+    "title": "Command < 3 s % (SLO 95)",
+    "view": "singleValue",
+    "region": "${AWS::Region}",
+    "setPeriodToTimeRange": true,
+    "stat": "Sum",
+    "sparkline": false,
+    "metrics": [
+     [
+      "AWS/Lambda",
+      "UrlRequestLatency",
+      "FunctionName",
+      "nc2-interactions",
+      {
+       "stat": "PR(:3000)",
+       "label": "% under 3 s"
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "type": "metric",
+   "x": 8,
+   "y": 3,
+   "width": 4,
+   "height": 4,
+   "properties": {
+    "title": "Cleanup OK % (SLO 95)",
+    "view": "singleValue",
+    "region": "${AWS::Region}",
+    "setPeriodToTimeRange": true,
+    "stat": "Sum",
+    "sparkline": false,
+    "metrics": [
+     [
+      {
+       "expression": "100*(1-FILL(je,0)/ji)",
+       "label": "Runs fully succeeded",
+       "id": "s2"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Invocations",
+      "FunctionName",
+      "nc2-archive-janitor",
+      {
+       "stat": "Sum",
+       "id": "ji",
+       "visible": false
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Errors",
+      "FunctionName",
+      "nc2-archive-janitor",
+      {
+       "stat": "Sum",
+       "id": "je",
+       "visible": false
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "type": "metric",
+   "x": 12,
+   "y": 3,
+   "width": 4,
+   "height": 4,
+   "properties": {
+    "title": "Cleanup < 30 s % (SLO 95)",
+    "view": "singleValue",
+    "region": "${AWS::Region}",
+    "setPeriodToTimeRange": true,
+    "stat": "Sum",
+    "sparkline": false,
+    "metrics": [
+     [
+      "AWS/Lambda",
+      "Duration",
+      "FunctionName",
+      "nc2-archive-janitor",
+      {
+       "stat": "PR(:30000)",
+       "label": "% under 30 s"
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "type": "metric",
+   "x": 16,
+   "y": 3,
+   "width": 4,
+   "height": 4,
+   "properties": {
+    "title": "Canary OK %",
+    "view": "singleValue",
+    "region": "${AWS::Region}",
+    "setPeriodToTimeRange": true,
+    "stat": "Sum",
+    "sparkline": false,
+    "metrics": [
+     [
+      {
+       "expression": "100*(1-FILL(ce,0)/ci)",
+       "label": "Hourly checks passed",
+       "id": "s3"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Invocations",
+      "FunctionName",
+      "nc2-canary",
+      {
+       "stat": "Sum",
+       "id": "ci",
+       "visible": false
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Errors",
+      "FunctionName",
+      "nc2-canary",
+      {
+       "stat": "Sum",
+       "id": "ce",
+       "visible": false
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "type": "alarm",
+   "x": 20,
+   "y": 3,
+   "width": 4,
+   "height": 8,
+   "properties": {
+    "title": "Alarms",
+    "alarms": [
+     "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-interactions-errors",
+     "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-interactions-url-5xx",
+     "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-interactions-slow",
+     "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-archive-janitor-errors",
+     "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-archive-janitor-slow",
+     "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-canary-failed",
+     "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-canary-missing"
+    ]
+   }
+  },
+  {
+   "type": "metric",
+   "x": 0,
+   "y": 7,
+   "width": 20,
+   "height": 4,
+   "properties": {
+    "title": "Cleanup volume \u2014 channels deleted vs failed",
+    "view": "bar",
+    "region": "${AWS::Region}",
+    "setPeriodToTimeRange": true,
+    "metrics": [
+     [
+      "NC2/Janitor",
+      "ChannelsDeleted",
+      {
+       "stat": "Sum",
+       "label": "Channels deleted"
+      }
+     ],
+     [
+      "NC2/Janitor",
+      "FailedDeletes",
+      {
+       "stat": "Sum",
+       "label": "Failed deletes",
+       "color": "#d62728"
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "type": "metric",
+   "x": 0,
+   "y": 11,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "title": "Endpoint \u2014 requests by outcome",
+    "view": "timeSeries",
+    "stacked": false,
+    "region": "${AWS::Region}",
+    "period": 3600,
+    "yAxis": {
+     "left": {
+      "min": 0
+     }
+    },
+    "metrics": [
+     [
+      "AWS/Lambda",
+      "UrlRequestCount",
+      "FunctionName",
+      "nc2-interactions",
+      {
+       "stat": "Sum",
+       "label": "Requests"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Url4xxCount",
+      "FunctionName",
+      "nc2-interactions",
+      {
+       "stat": "Sum",
+       "label": "4xx (bad signature: expected, low)",
+       "color": "#ff7f0e"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Url5xxCount",
+      "FunctionName",
+      "nc2-interactions",
+      {
+       "stat": "Sum",
+       "label": "5xx",
+       "color": "#d62728"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Errors",
+      "FunctionName",
+      "nc2-interactions",
+      {
+       "stat": "Sum",
+       "label": "Handler errors",
+       "color": "#9467bd"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Throttles",
+      "FunctionName",
+      "nc2-interactions",
+      {
+       "stat": "Sum",
+       "label": "Throttles",
+       "color": "#8c564b"
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "type": "metric",
+   "x": 12,
+   "y": 11,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "title": "Endpoint \u2014 latency at the function URL vs Discord 3 s",
+    "view": "timeSeries",
+    "region": "${AWS::Region}",
+    "period": 3600,
+    "yAxis": {
+     "left": {
+      "min": 0,
+      "label": "ms"
+     }
+    },
+    "metrics": [
+     [
+      "AWS/Lambda",
+      "UrlRequestLatency",
+      "FunctionName",
+      "nc2-interactions",
+      {
+       "stat": "p50",
+       "label": "p50"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "UrlRequestLatency",
+      "FunctionName",
+      "nc2-interactions",
+      {
+       "stat": "Maximum",
+       "label": "max"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Duration",
+      "FunctionName",
+      "nc2-interactions",
+      {
+       "stat": "Maximum",
+       "label": "handler max"
+      }
+     ]
+    ],
+    "annotations": {
+     "horizontal": [
+      {
+       "label": "Alarm 2 s",
+       "value": 2000,
+       "color": "#ff7f0e"
+      },
+      {
+       "label": "Discord 3 s deadline",
+       "value": 3000,
+       "color": "#d62728"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "x": 0,
+   "y": 17,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "title": "Janitor \u2014 runs, errors, failed deletes",
+    "view": "timeSeries",
+    "stacked": false,
+    "region": "${AWS::Region}",
+    "period": 3600,
+    "yAxis": {
+     "left": {
+      "min": 0
+     }
+    },
+    "metrics": [
+     [
+      "AWS/Lambda",
+      "Invocations",
+      "FunctionName",
+      "nc2-archive-janitor",
+      {
+       "stat": "Sum",
+       "label": "Runs"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Errors",
+      "FunctionName",
+      "nc2-archive-janitor",
+      {
+       "stat": "Sum",
+       "label": "Errors",
+       "color": "#d62728"
+      }
+     ],
+     [
+      "NC2/Janitor",
+      "FailedDeletes",
+      {
+       "stat": "Sum",
+       "label": "Failed deletes",
+       "color": "#ff7f0e"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Throttles",
+      "FunctionName",
+      "nc2-archive-janitor",
+      {
+       "stat": "Sum",
+       "label": "Throttles",
+       "color": "#8c564b"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "AsyncEventsDropped",
+      "FunctionName",
+      "nc2-archive-janitor",
+      {
+       "stat": "Sum",
+       "label": "Async events dropped",
+       "color": "#9467bd"
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "type": "metric",
+   "x": 12,
+   "y": 17,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "title": "Janitor \u2014 duration vs 30 s SLO / 120 s timeout",
+    "view": "timeSeries",
+    "region": "${AWS::Region}",
+    "period": 3600,
+    "yAxis": {
+     "left": {
+      "min": 0,
+      "label": "ms"
+     }
+    },
+    "metrics": [
+     [
+      "AWS/Lambda",
+      "Duration",
+      "FunctionName",
+      "nc2-archive-janitor",
+      {
+       "stat": "p50",
+       "label": "p50"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Duration",
+      "FunctionName",
+      "nc2-archive-janitor",
+      {
+       "stat": "Maximum",
+       "label": "max"
+      }
+     ]
+    ],
+    "annotations": {
+     "horizontal": [
+      {
+       "label": "SLO 30 s",
+       "value": 30000,
+       "color": "#ff7f0e"
+      },
+      {
+       "label": "Timeout 120 s",
+       "value": 120000,
+       "color": "#d62728"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "log",
+   "x": 0,
+   "y": 23,
+   "width": 14,
+   "height": 7,
+   "properties": {
+    "title": "Janitor run history",
+    "region": "${AWS::Region}",
+    "view": "table",
+    "query": "SOURCE '/aws/lambda/nc2-archive-janitor' | fields @timestamp, user, dry_run, found, deleted_count, failed_count, error\n| filter ispresent(found) or ispresent(error)\n| sort @timestamp desc\n| limit 25"
+   }
+  },
+  {
+   "type": "log",
+   "x": 14,
+   "y": 23,
+   "width": 10,
+   "height": 7,
+   "properties": {
+    "title": "Canary problems",
+    "region": "${AWS::Region}",
+    "view": "table",
+    "query": "SOURCE '/aws/lambda/nc2-canary' | fields @timestamp, ok, @message\n| filter @message like /\"ok\": false/ or @message like /(?i)(error|traceback|timed out)/\n| sort @timestamp desc\n| limit 25"
+   }
+  },
+  {
+   "type": "log",
+   "x": 0,
+   "y": 30,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "title": "Cold starts & memory (per day)",
+    "region": "${AWS::Region}",
+    "view": "table",
+    "query": "SOURCE '/aws/lambda/nc2-interactions' | SOURCE '/aws/lambda/nc2-archive-janitor' | filter @type = \"REPORT\"\n| stats count(*) as runs, count(@initDuration) as coldStarts, max(@initDuration) as maxInitMs, max(@duration) as maxMs, max(@maxMemoryUsed/1000/1000) as maxMemMB by @log, bin(1d)\n| sort bin(1d) desc"
+   }
+  },
+  {
+   "type": "log",
+   "x": 12,
+   "y": 30,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "title": "Errors & timeouts (all functions)",
+    "region": "${AWS::Region}",
+    "view": "table",
+    "query": "SOURCE '/aws/lambda/nc2-interactions' | SOURCE '/aws/lambda/nc2-archive-janitor' | SOURCE '/aws/lambda/nc2-canary' | fields @timestamp, @log, @message\n| filter @message like /(?i)(error|exception|traceback|task timed out)/\n| sort @timestamp desc\n| limit 50"
+   }
+  }
+ ]
+}

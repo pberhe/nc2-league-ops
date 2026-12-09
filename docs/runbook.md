@@ -36,6 +36,33 @@ aws logs tail /aws/lambda/nc2-interactions --since 1h --region us-west-2
 
 If Discord shows **"This interaction failed"** but there's no alarm, Discord couldn't reach the endpoint or got a bad response within 3 seconds. Check that the Interactions Endpoint URL in the Developer Portal matches the stack output `InteractionsUrl`.
 
+### `nc2-interactions-url-5xx`
+The function URL returned a 5xx that the handler itself didn't log as an error: throttling, account concurrency, or an AWS-side fault before the code ran. Check **Throttles** on the dashboard and the AWS Health Dashboard. If it lines up with an AWS incident, log it and don't count it against the error budget.
+
+### `nc2-interactions-slow`
+A reply took over 2 s at the function URL. Discord gives up at 3 s. Usually a cold start: check **Cold starts & memory** on the dashboard. If it repeats, raise the function's memory (more CPU means a faster cold start).
+
+### `nc2-archive-janitor-slow`
+A cleanup run took over 30 s. Usually Discord rate limiting on a large archive. The run still finishes as long as it stays under the 120 s timeout.
+
+### `nc2-canary-failed`
+The hourly canary found that Discord can't deliver `/clear-archive` to this stack. Fix it before the next advance. The log line says which check failed:
+
+```bash
+aws logs tail /aws/lambda/nc2-canary --since 2h --region us-west-2
+```
+
+| Problem | Fix |
+|---|---|
+| Interactions Endpoint URL doesn't match | Paste the stack output `InteractionsUrl` into Developer Portal → General Information |
+| Public key no longer matches | Update the `DISCORD_PUBLIC_KEY` repo variable and redeploy |
+| `/clear-archive` not registered | Redeploy (the deploy step re-registers the command) |
+| `HTTP 401` | The bot token was reset: update `/nc2/discord/bot-token` |
+| Archive category count isn't 1 | Same fixes as the Janitor's category errors above |
+
+### `nc2-canary-missing`
+The canary hasn't run in 2 hours, so nothing is watching the Discord wiring. Check that the EventBridge rule `nc2-canary-hourly` is enabled and that the last deploy succeeded.
+
 ## Manual fallback
 
 If the bot is down, use Neon's command:

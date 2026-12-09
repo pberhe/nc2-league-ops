@@ -142,7 +142,7 @@
           }
         },
         "Code": {
-          "ZipFile": "import json, os, time, urllib.request, urllib.error, boto3\nAPI = \"https://discord.com/api/v10\"\nE = os.environ\n_tok = None\n\n\ndef tok():\n    global _tok\n    if _tok is None:\n        _tok = boto3.client(\"ssm\").get_parameter(Name=E[\"TOKEN_PARAM\"], WithDecryption=True)[\"Parameter\"][\"Value\"]\n    return _tok\n\n\ndef call(m, p, body=None):\n    for _ in range(5):\n        h = {\"Authorization\": \"Bot \" + tok(), \"User-Agent\": \"DiscordBot (nc2-janitor, 1.1)\",\n             \"X-Audit-Log-Reason\": \"NC2 Janitor\", \"Content-Type\": \"application/json\"}\n        req = urllib.request.Request(API + p, method=m, headers=h, data=json.dumps(body).encode() if body is not None else None)\n        try:\n            with urllib.request.urlopen(req, timeout=10) as r:\n                b = r.read()\n                return json.loads(b) if b else None\n        except urllib.error.HTTPError as e:\n            raw = e.read()\n            if e.code == 429:\n                time.sleep(float(json.loads(raw or b\"{}\").get(\"retry_after\", 1)) + 0.25)\n                continue\n            raise RuntimeError(f\"{m} {p} -> HTTP {e.code}: {raw[:200]!r}\")\n    raise RuntimeError(f\"{m} {p} rate limited\")\n\n\nCMD = [{\"name\": \"clear-archive\", \"description\": \"Delete last week's game channels from Game Archive (run before importing)\",\n        \"default_member_permissions\": \"16\",\n        \"options\": [{\"type\": 3, \"name\": \"mode\", \"description\": \"Delete (default) removes the channels; Preview only lists them\",\n                     \"choices\": [{\"name\": \"Delete\", \"value\": \"delete\"}, {\"name\": \"Preview\", \"value\": \"preview\"}]}]}]\n\n\ndef cleanup(dry):\n    g = E[\"GUILD_ID\"]\n    cn = E.get(\"ARCHIVE_CATEGORY\", \"Game Archive\").lower()\n    chans = call(\"GET\", f\"/guilds/{g}/channels\")\n    cats = [c for c in chans if c[\"type\"] == 4 and c[\"name\"].strip().lower() == cn]\n    if len(cats) != 1:\n        raise RuntimeError(f\"Expected 1 '{cn}' category, found {len(cats)}\")\n    t = sorted([c for c in chans if c.get(\"parent_id\") == cats[0][\"id\"]], key=lambda c: c.get(\"position\", 0))\n    out = {\"found\": len(t), \"channels\": [c[\"name\"] for c in t], \"dry_run\": dry, \"deleted\": [], \"failed\": []}\n    if dry:\n        return out\n    if len(t) > int(E.get(\"MAX_DELETES\", \"40\")):\n        raise RuntimeError(f\"Safety stop: {len(t)} channels is over MAX_DELETES\")\n    for c in t:\n        try:\n            call(\"DELETE\", f\"/channels/{c['id']}\")\n            out[\"deleted\"].append(c[\"name\"])\n        except Exception as e:\n            out[\"failed\"].append(f\"{c['name']}: {e}\")\n    return out\n\n\ndef msg(o):\n    ls = \"\\n\".join(\"- \" + n for n in o[\"channels\"][:40])\n    if o[\"dry_run\"]:\n        s = f\"**Preview:** {o['found']} channel(s) in Game Archive would be deleted.\\n{ls}\"\n        return s + (\"\\nRun `/clear-archive` to delete them.\" if o[\"found\"] else \"\\nNothing to clean. Go ahead and import.\")\n    s = f\"**Deleted {len(o['deleted'])} of {o['found']}** Game Archive channel(s).\"\n    if o[\"failed\"]:\n        return s + \"\\nFailed:\\n\" + \"\\n\".join(o[\"failed\"])[:1500]\n    return s + \"\\nArchive is clear. Press Import in Neon.\"\n\n\ndef handler(ev, ctx):\n    ev = ev or {}\n    if ev.get(\"action\") == \"register\":\n        return call(\"PUT\", f\"/applications/{E['APP_ID']}/guilds/{E['GUILD_ID']}/commands\", CMD)\n    itok = ev.get(\"interaction_token\")\n    try:\n        o = cleanup(ev.get(\"dry_run\", True))\n        text, err = msg(o), bool(o[\"failed\"])\n    except Exception as e:\n        o, text, err = {\"error\": str(e)}, f\"Janitor error: {e}\"[:1900], True\n    print(json.dumps({\"user\": ev.get(\"user\"), **o}))\n    if itok:\n        call(\"PATCH\", f\"/webhooks/{E['APP_ID']}/{itok}/messages/@original\", {\"content\": text[:1990]})\n    if err:\n        raise RuntimeError(text)\n    return o\n"
+          "ZipFile": "import json, os, time, urllib.request, urllib.error, boto3\nAPI = \"https://discord.com/api/v10\"\nE = os.environ\n_tok = None\n\n\ndef tok():\n    global _tok\n    if _tok is None:\n        _tok = boto3.client(\"ssm\").get_parameter(Name=E[\"TOKEN_PARAM\"], WithDecryption=True)[\"Parameter\"][\"Value\"]\n    return _tok\n\n\ndef call(m, p, body=None):\n    for _ in range(5):\n        h = {\"Authorization\": \"Bot \" + tok(), \"User-Agent\": \"DiscordBot (nc2-janitor, 1.1)\",\n             \"X-Audit-Log-Reason\": \"NC2 Janitor\", \"Content-Type\": \"application/json\"}\n        req = urllib.request.Request(API + p, method=m, headers=h, data=json.dumps(body).encode() if body is not None else None)\n        try:\n            with urllib.request.urlopen(req, timeout=10) as r:\n                b = r.read()\n                return json.loads(b) if b else None\n        except urllib.error.HTTPError as e:\n            raw = e.read()\n            if e.code == 429:\n                time.sleep(float(json.loads(raw or b\"{}\").get(\"retry_after\", 1)) + 0.25)\n                continue\n            raise RuntimeError(f\"{m} {p} -> HTTP {e.code}: {raw[:200]!r}\")\n    raise RuntimeError(f\"{m} {p} rate limited\")\n\n\nCMD = [{\"name\": \"clear-archive\", \"description\": \"Delete last week's game channels from Game Archive (run before importing)\",\n        \"default_member_permissions\": \"16\",\n        \"options\": [{\"type\": 3, \"name\": \"mode\", \"description\": \"Delete (default) removes the channels; Preview only lists them\",\n                     \"choices\": [{\"name\": \"Delete\", \"value\": \"delete\"}, {\"name\": \"Preview\", \"value\": \"preview\"}]}]}]\n\n\ndef cleanup(dry):\n    g = E[\"GUILD_ID\"]\n    cn = E.get(\"ARCHIVE_CATEGORY\", \"Game Archive\").lower()\n    chans = call(\"GET\", f\"/guilds/{g}/channels\")\n    cats = [c for c in chans if c[\"type\"] == 4 and c[\"name\"].strip().lower() == cn]\n    if len(cats) != 1:\n        raise RuntimeError(f\"Expected 1 '{cn}' category, found {len(cats)}\")\n    t = sorted([c for c in chans if c.get(\"parent_id\") == cats[0][\"id\"]], key=lambda c: c.get(\"position\", 0))\n    out = {\"found\": len(t), \"channels\": [c[\"name\"] for c in t], \"dry_run\": dry, \"deleted\": [], \"failed\": []}\n    if dry:\n        return out\n    if len(t) > int(E.get(\"MAX_DELETES\", \"40\")):\n        raise RuntimeError(f\"Safety stop: {len(t)} channels is over MAX_DELETES\")\n    for c in t:\n        try:\n            call(\"DELETE\", f\"/channels/{c['id']}\")\n            out[\"deleted\"].append(c[\"name\"])\n        except Exception as e:\n            out[\"failed\"].append(f\"{c['name']}: {e}\")\n    return out\n\n\ndef msg(o):\n    ls = \"\\n\".join(\"- \" + n for n in o[\"channels\"][:40])\n    if o[\"dry_run\"]:\n        s = f\"**Preview:** {o['found']} channel(s) in Game Archive would be deleted.\\n{ls}\"\n        return s + (\"\\nRun `/clear-archive` to delete them.\" if o[\"found\"] else \"\\nNothing to clean. Go ahead and import.\")\n    s = f\"**Deleted {len(o['deleted'])} of {o['found']}** Game Archive channel(s).\"\n    if o[\"failed\"]:\n        return s + \"\\nFailed:\\n\" + \"\\n\".join(o[\"failed\"])[:1500]\n    return s + \"\\nArchive is clear. Press Import in Neon.\"\n\n\ndef handler(ev, ctx):\n    ev = ev or {}\n    if ev.get(\"action\") == \"register\":\n        return call(\"PUT\", f\"/applications/{E['APP_ID']}/guilds/{E['GUILD_ID']}/commands\", CMD)\n    itok = ev.get(\"interaction_token\")\n    try:\n        o = cleanup(ev.get(\"dry_run\", True))\n        text, err = msg(o), bool(o[\"failed\"])\n    except Exception as e:\n        o, text, err = {\"error\": str(e)}, f\"Janitor error: {e}\"[:1900], True\n    print(json.dumps({\"user\": ev.get(\"user\"), **o, \"deleted_count\": len(o.get(\"deleted\", [])), \"failed_count\": len(o.get(\"failed\", []))}))\n    if itok:\n        call(\"PATCH\", f\"/webhooks/{E['APP_ID']}/{itok}/messages/@original\", {\"content\": text[:1990]})\n    if err:\n        raise RuntimeError(text)\n    return o\n"
         }
       }
     },
@@ -372,6 +372,403 @@
             "Ref": "AlertTopic"
           }
         ]
+      }
+    },
+    "FailedDeletesMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "Logs"
+        },
+        "FilterPattern": "{ $.failed_count > 0 }",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": "NC2/Janitor",
+            "MetricName": "FailedDeletes",
+            "MetricValue": "$.failed_count",
+            "Unit": "Count"
+          }
+        ]
+      }
+    },
+    "ChannelsDeletedMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "Logs"
+        },
+        "FilterPattern": "{ $.deleted_count > 0 }",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": "NC2/Janitor",
+            "MetricName": "ChannelsDeleted",
+            "MetricValue": "$.deleted_count",
+            "Unit": "Count"
+          }
+        ]
+      }
+    },
+    "IxSlowAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": "nc2-interactions-slow",
+        "AlarmDescription": "A /clear-archive reply took over 2 s at the function URL (Discord's hard limit is 3 s). Check cold starts on the dashboard.",
+        "Namespace": "AWS/Lambda",
+        "MetricName": "UrlRequestLatency",
+        "Dimensions": [
+          {
+            "Name": "FunctionName",
+            "Value": {
+              "Ref": "Ix"
+            }
+          }
+        ],
+        "Statistic": "Maximum",
+        "Period": 300,
+        "EvaluationPeriods": 1,
+        "Threshold": 2000,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ]
+      }
+    },
+    "IxUrl5xxAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": "nc2-interactions-url-5xx",
+        "AlarmDescription": "The function URL returned 5xx that the code's Errors metric did not count (throttling, concurrency, or a platform fault before the handler ran).",
+        "Metrics": [
+          {
+            "Id": "u5",
+            "ReturnData": false,
+            "MetricStat": {
+              "Period": 300,
+              "Stat": "Sum",
+              "Metric": {
+                "Namespace": "AWS/Lambda",
+                "MetricName": "Url5xxCount",
+                "Dimensions": [
+                  {
+                    "Name": "FunctionName",
+                    "Value": {
+                      "Ref": "Ix"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "Id": "er",
+            "ReturnData": false,
+            "MetricStat": {
+              "Period": 300,
+              "Stat": "Sum",
+              "Metric": {
+                "Namespace": "AWS/Lambda",
+                "MetricName": "Errors",
+                "Dimensions": [
+                  {
+                    "Name": "FunctionName",
+                    "Value": {
+                      "Ref": "Ix"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "Id": "outside",
+            "Label": "5xx outside the handler",
+            "ReturnData": true,
+            "Expression": "FILL(u5,0) - FILL(er,0)"
+          }
+        ],
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ]
+      }
+    },
+    "JanitorSlowAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": "nc2-archive-janitor-slow",
+        "AlarmDescription": "A cleanup run took over 30 s (SLO threshold; timeout is 120 s). Usually Discord rate limiting.",
+        "Namespace": "AWS/Lambda",
+        "MetricName": "Duration",
+        "Dimensions": [
+          {
+            "Name": "FunctionName",
+            "Value": {
+              "Ref": "Fn"
+            }
+          }
+        ],
+        "Statistic": "Maximum",
+        "Period": 300,
+        "EvaluationPeriods": 1,
+        "Threshold": 30000,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ]
+      }
+    },
+    "CanaryRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "nc2-canary-role",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+        ],
+        "Tags": [
+          {
+            "Key": "project",
+            "Value": "nc2-league-ops"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "read-bot-token",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "ssm:GetParameter",
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${BotTokenParam}"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "kms:Decrypt",
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "kms:ViaService": {
+                        "Fn::Sub": "ssm.${AWS::Region}.amazonaws.com"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "CanaryLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": "/aws/lambda/nc2-canary",
+        "RetentionInDays": 14
+      }
+    },
+    "Canary": {
+      "Type": "AWS::Lambda::Function",
+      "DependsOn": "CanaryLogs",
+      "Properties": {
+        "FunctionName": "nc2-canary",
+        "Runtime": "python3.13",
+        "Handler": "index.handler",
+        "Role": {
+          "Fn::GetAtt": [
+            "CanaryRole",
+            "Arn"
+          ]
+        },
+        "Timeout": 30,
+        "MemorySize": 128,
+        "Architectures": [
+          "arm64"
+        ],
+        "Tags": [
+          {
+            "Key": "project",
+            "Value": "nc2-league-ops"
+          }
+        ],
+        "Description": "Hourly check that Discord can still deliver /clear-archive to this stack",
+        "Environment": {
+          "Variables": {
+            "TOKEN_PARAM": {
+              "Ref": "BotTokenParam"
+            },
+            "GUILD_ID": {
+              "Ref": "GuildId"
+            },
+            "APP_ID": {
+              "Ref": "AppId"
+            },
+            "PUBLIC_KEY": {
+              "Ref": "PublicKey"
+            },
+            "ARCHIVE_CATEGORY": {
+              "Ref": "ArchiveCategory"
+            },
+            "ENDPOINT_URL": {
+              "Fn::GetAtt": [
+                "IxUrl",
+                "FunctionUrl"
+              ]
+            }
+          }
+        },
+        "Code": {
+          "ZipFile": "\"\"\"Hourly config canary: catches the failures where Discord never reaches us.\n\nChecks, using the bot token, that Discord would still deliver /clear-archive:\nendpoint URL and public key match this stack, the command is registered,\nand exactly one archive category is visible. Raises on any problem so the\nLambda Errors metric (and the nc2-canary-failed alarm) sees it.\n\"\"\"\nimport json, os, urllib.request, boto3\nAPI = \"https://discord.com/api/v10\"\nE = os.environ\n_tok = None\n\n\ndef tok():\n    global _tok\n    if _tok is None:\n        _tok = boto3.client(\"ssm\").get_parameter(Name=E[\"TOKEN_PARAM\"], WithDecryption=True)[\"Parameter\"][\"Value\"]\n    return _tok\n\n\ndef get(p):\n    req = urllib.request.Request(API + p, headers={\n        \"Authorization\": \"Bot \" + tok(), \"User-Agent\": \"DiscordBot (nc2-canary, 1.0)\"})\n    with urllib.request.urlopen(req, timeout=10) as r:\n        return json.loads(r.read())\n\n\ndef handler(ev, ctx):\n    g, problems = E[\"GUILD_ID\"], []\n    app = get(\"/applications/@me\")\n    url = (app.get(\"interactions_endpoint_url\") or \"\").rstrip(\"/\")\n    if url != E[\"ENDPOINT_URL\"].rstrip(\"/\"):\n        problems.append(f\"Interactions Endpoint URL is '{url or 'unset'}', expected the stack's InteractionsUrl\")\n    if app.get(\"verify_key\") != E[\"PUBLIC_KEY\"]:\n        problems.append(\"Discord public key no longer matches PublicKey; every request will get a 401\")\n    cmds = [c[\"name\"] for c in get(f\"/applications/{E['APP_ID']}/guilds/{g}/commands\")]\n    if \"clear-archive\" not in cmds:\n        problems.append(f\"/clear-archive is not registered in the server (found {cmds})\")\n    cn = E.get(\"ARCHIVE_CATEGORY\", \"Game Archive\").lower()\n    cats = [c for c in get(f\"/guilds/{g}/channels\") if c[\"type\"] == 4 and c[\"name\"].strip().lower() == cn]\n    if len(cats) != 1:\n        problems.append(f\"Expected 1 '{cn}' category visible to the bot, found {len(cats)}\")\n    print(json.dumps({\"ok\": not problems, \"problems\": problems}))\n    if problems:\n        raise RuntimeError(\"; \".join(problems))\n    return {\"ok\": True}\n"
+        }
+      }
+    },
+    "CanarySchedule": {
+      "Type": "AWS::Events::Rule",
+      "Properties": {
+        "Name": "nc2-canary-hourly",
+        "ScheduleExpression": "rate(1 hour)",
+        "State": "ENABLED",
+        "Targets": [
+          {
+            "Id": "canary",
+            "Arn": {
+              "Fn::GetAtt": [
+                "Canary",
+                "Arn"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "CanaryInvokePerm": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "Canary"
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "events.amazonaws.com",
+        "SourceArn": {
+          "Fn::GetAtt": [
+            "CanarySchedule",
+            "Arn"
+          ]
+        }
+      }
+    },
+    "CanaryFailedAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": "nc2-canary-failed",
+        "AlarmDescription": "Discord can no longer deliver /clear-archive: endpoint URL, public key, command registration, bot token or archive category changed. Check /aws/lambda/nc2-canary logs.",
+        "Namespace": "AWS/Lambda",
+        "MetricName": "Errors",
+        "Dimensions": [
+          {
+            "Name": "FunctionName",
+            "Value": {
+              "Ref": "Canary"
+            }
+          }
+        ],
+        "Statistic": "Sum",
+        "Period": 300,
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ]
+      }
+    },
+    "CanaryMissingAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": "nc2-canary-missing",
+        "AlarmDescription": "The hourly canary has not run for 2 hours, so nobody is watching the Discord wiring.",
+        "Namespace": "AWS/Lambda",
+        "MetricName": "Invocations",
+        "Dimensions": [
+          {
+            "Name": "FunctionName",
+            "Value": {
+              "Ref": "Canary"
+            }
+          }
+        ],
+        "Statistic": "Sum",
+        "Period": 3600,
+        "EvaluationPeriods": 2,
+        "Threshold": 1,
+        "ComparisonOperator": "LessThanThreshold",
+        "TreatMissingData": "breaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ]
+      }
+    },
+    "Dashboard": {
+      "Type": "AWS::CloudWatch::Dashboard",
+      "Properties": {
+        "DashboardName": "nc2-league-ops",
+        "DashboardBody": {
+          "Fn::Sub": "{\n \"start\": \"-P28D\",\n \"periodOverride\": \"inherit\",\n \"widgets\": [\n  {\n   \"type\": \"text\",\n   \"x\": 0,\n   \"y\": 0,\n   \"width\": 24,\n   \"height\": 3,\n   \"properties\": {\n    \"markdown\": \"# NC2 League Ops \\u2014 Service Health\\n**SLOs (rolling 28 days, 95% each):** `/clear-archive` answered without a 5xx \\u00b7 answered in < 3 s \\u00b7 cleanup run fully succeeds \\u00b7 cleanup finishes in < 30 s. Set the range to **4 weeks** to read the tiles as the SLO window. Definitions: `docs/slo.md` \\u00b7 Alerts: SNS `nc2-alerts` \\u00b7 Runbook: `docs/runbook.md`.\"\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 0,\n   \"y\": 3,\n   \"width\": 4,\n   \"height\": 4,\n   \"properties\": {\n    \"title\": \"Command OK % (SLO 95)\",\n    \"view\": \"singleValue\",\n    \"region\": \"${AWS::Region}\",\n    \"setPeriodToTimeRange\": true,\n    \"stat\": \"Sum\",\n    \"sparkline\": false,\n    \"metrics\": [\n     [\n      {\n       \"expression\": \"100*(1-FILL(u5,0)/(rq-FILL(u4,0)))\",\n       \"label\": \"Answered without 5xx\",\n       \"id\": \"s1\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"UrlRequestCount\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Sum\",\n       \"id\": \"rq\",\n       \"visible\": false\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Url4xxCount\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Sum\",\n       \"id\": \"u4\",\n       \"visible\": false\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Url5xxCount\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Sum\",\n       \"id\": \"u5\",\n       \"visible\": false\n      }\n     ]\n    ]\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 4,\n   \"y\": 3,\n   \"width\": 4,\n   \"height\": 4,\n   \"properties\": {\n    \"title\": \"Command < 3 s % (SLO 95)\",\n    \"view\": \"singleValue\",\n    \"region\": \"${AWS::Region}\",\n    \"setPeriodToTimeRange\": true,\n    \"stat\": \"Sum\",\n    \"sparkline\": false,\n    \"metrics\": [\n     [\n      \"AWS/Lambda\",\n      \"UrlRequestLatency\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"PR(:3000)\",\n       \"label\": \"% under 3 s\"\n      }\n     ]\n    ]\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 8,\n   \"y\": 3,\n   \"width\": 4,\n   \"height\": 4,\n   \"properties\": {\n    \"title\": \"Cleanup OK % (SLO 95)\",\n    \"view\": \"singleValue\",\n    \"region\": \"${AWS::Region}\",\n    \"setPeriodToTimeRange\": true,\n    \"stat\": \"Sum\",\n    \"sparkline\": false,\n    \"metrics\": [\n     [\n      {\n       \"expression\": \"100*(1-FILL(je,0)/ji)\",\n       \"label\": \"Runs fully succeeded\",\n       \"id\": \"s2\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Invocations\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"Sum\",\n       \"id\": \"ji\",\n       \"visible\": false\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Errors\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"Sum\",\n       \"id\": \"je\",\n       \"visible\": false\n      }\n     ]\n    ]\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 12,\n   \"y\": 3,\n   \"width\": 4,\n   \"height\": 4,\n   \"properties\": {\n    \"title\": \"Cleanup < 30 s % (SLO 95)\",\n    \"view\": \"singleValue\",\n    \"region\": \"${AWS::Region}\",\n    \"setPeriodToTimeRange\": true,\n    \"stat\": \"Sum\",\n    \"sparkline\": false,\n    \"metrics\": [\n     [\n      \"AWS/Lambda\",\n      \"Duration\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"PR(:30000)\",\n       \"label\": \"% under 30 s\"\n      }\n     ]\n    ]\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 16,\n   \"y\": 3,\n   \"width\": 4,\n   \"height\": 4,\n   \"properties\": {\n    \"title\": \"Canary OK %\",\n    \"view\": \"singleValue\",\n    \"region\": \"${AWS::Region}\",\n    \"setPeriodToTimeRange\": true,\n    \"stat\": \"Sum\",\n    \"sparkline\": false,\n    \"metrics\": [\n     [\n      {\n       \"expression\": \"100*(1-FILL(ce,0)/ci)\",\n       \"label\": \"Hourly checks passed\",\n       \"id\": \"s3\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Invocations\",\n      \"FunctionName\",\n      \"nc2-canary\",\n      {\n       \"stat\": \"Sum\",\n       \"id\": \"ci\",\n       \"visible\": false\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Errors\",\n      \"FunctionName\",\n      \"nc2-canary\",\n      {\n       \"stat\": \"Sum\",\n       \"id\": \"ce\",\n       \"visible\": false\n      }\n     ]\n    ]\n   }\n  },\n  {\n   \"type\": \"alarm\",\n   \"x\": 20,\n   \"y\": 3,\n   \"width\": 4,\n   \"height\": 8,\n   \"properties\": {\n    \"title\": \"Alarms\",\n    \"alarms\": [\n     \"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-interactions-errors\",\n     \"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-interactions-url-5xx\",\n     \"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-interactions-slow\",\n     \"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-archive-janitor-errors\",\n     \"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-archive-janitor-slow\",\n     \"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-canary-failed\",\n     \"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-canary-missing\"\n    ]\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 0,\n   \"y\": 7,\n   \"width\": 20,\n   \"height\": 4,\n   \"properties\": {\n    \"title\": \"Cleanup volume \\u2014 channels deleted vs failed\",\n    \"view\": \"bar\",\n    \"region\": \"${AWS::Region}\",\n    \"setPeriodToTimeRange\": true,\n    \"metrics\": [\n     [\n      \"NC2/Janitor\",\n      \"ChannelsDeleted\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Channels deleted\"\n      }\n     ],\n     [\n      \"NC2/Janitor\",\n      \"FailedDeletes\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Failed deletes\",\n       \"color\": \"#d62728\"\n      }\n     ]\n    ]\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 0,\n   \"y\": 11,\n   \"width\": 12,\n   \"height\": 6,\n   \"properties\": {\n    \"title\": \"Endpoint \\u2014 requests by outcome\",\n    \"view\": \"timeSeries\",\n    \"stacked\": false,\n    \"region\": \"${AWS::Region}\",\n    \"period\": 3600,\n    \"yAxis\": {\n     \"left\": {\n      \"min\": 0\n     }\n    },\n    \"metrics\": [\n     [\n      \"AWS/Lambda\",\n      \"UrlRequestCount\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Requests\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Url4xxCount\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"4xx (bad signature: expected, low)\",\n       \"color\": \"#ff7f0e\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Url5xxCount\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"5xx\",\n       \"color\": \"#d62728\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Errors\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Handler errors\",\n       \"color\": \"#9467bd\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Throttles\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Throttles\",\n       \"color\": \"#8c564b\"\n      }\n     ]\n    ]\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 12,\n   \"y\": 11,\n   \"width\": 12,\n   \"height\": 6,\n   \"properties\": {\n    \"title\": \"Endpoint \\u2014 latency at the function URL vs Discord 3 s\",\n    \"view\": \"timeSeries\",\n    \"region\": \"${AWS::Region}\",\n    \"period\": 3600,\n    \"yAxis\": {\n     \"left\": {\n      \"min\": 0,\n      \"label\": \"ms\"\n     }\n    },\n    \"metrics\": [\n     [\n      \"AWS/Lambda\",\n      \"UrlRequestLatency\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"p50\",\n       \"label\": \"p50\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"UrlRequestLatency\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Maximum\",\n       \"label\": \"max\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Duration\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Maximum\",\n       \"label\": \"handler max\"\n      }\n     ]\n    ],\n    \"annotations\": {\n     \"horizontal\": [\n      {\n       \"label\": \"Alarm 2 s\",\n       \"value\": 2000,\n       \"color\": \"#ff7f0e\"\n      },\n      {\n       \"label\": \"Discord 3 s deadline\",\n       \"value\": 3000,\n       \"color\": \"#d62728\"\n      }\n     ]\n    }\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 0,\n   \"y\": 17,\n   \"width\": 12,\n   \"height\": 6,\n   \"properties\": {\n    \"title\": \"Janitor \\u2014 runs, errors, failed deletes\",\n    \"view\": \"timeSeries\",\n    \"stacked\": false,\n    \"region\": \"${AWS::Region}\",\n    \"period\": 3600,\n    \"yAxis\": {\n     \"left\": {\n      \"min\": 0\n     }\n    },\n    \"metrics\": [\n     [\n      \"AWS/Lambda\",\n      \"Invocations\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Runs\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Errors\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Errors\",\n       \"color\": \"#d62728\"\n      }\n     ],\n     [\n      \"NC2/Janitor\",\n      \"FailedDeletes\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Failed deletes\",\n       \"color\": \"#ff7f0e\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Throttles\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Throttles\",\n       \"color\": \"#8c564b\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"AsyncEventsDropped\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Async events dropped\",\n       \"color\": \"#9467bd\"\n      }\n     ]\n    ]\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 12,\n   \"y\": 17,\n   \"width\": 12,\n   \"height\": 6,\n   \"properties\": {\n    \"title\": \"Janitor \\u2014 duration vs 30 s SLO / 120 s timeout\",\n    \"view\": \"timeSeries\",\n    \"region\": \"${AWS::Region}\",\n    \"period\": 3600,\n    \"yAxis\": {\n     \"left\": {\n      \"min\": 0,\n      \"label\": \"ms\"\n     }\n    },\n    \"metrics\": [\n     [\n      \"AWS/Lambda\",\n      \"Duration\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"p50\",\n       \"label\": \"p50\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Duration\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"Maximum\",\n       \"label\": \"max\"\n      }\n     ]\n    ],\n    \"annotations\": {\n     \"horizontal\": [\n      {\n       \"label\": \"SLO 30 s\",\n       \"value\": 30000,\n       \"color\": \"#ff7f0e\"\n      },\n      {\n       \"label\": \"Timeout 120 s\",\n       \"value\": 120000,\n       \"color\": \"#d62728\"\n      }\n     ]\n    }\n   }\n  },\n  {\n   \"type\": \"log\",\n   \"x\": 0,\n   \"y\": 23,\n   \"width\": 14,\n   \"height\": 7,\n   \"properties\": {\n    \"title\": \"Janitor run history\",\n    \"region\": \"${AWS::Region}\",\n    \"view\": \"table\",\n    \"query\": \"SOURCE '/aws/lambda/nc2-archive-janitor' | fields @timestamp, user, dry_run, found, deleted_count, failed_count, error\\n| filter ispresent(found) or ispresent(error)\\n| sort @timestamp desc\\n| limit 25\"\n   }\n  },\n  {\n   \"type\": \"log\",\n   \"x\": 14,\n   \"y\": 23,\n   \"width\": 10,\n   \"height\": 7,\n   \"properties\": {\n    \"title\": \"Canary problems\",\n    \"region\": \"${AWS::Region}\",\n    \"view\": \"table\",\n    \"query\": \"SOURCE '/aws/lambda/nc2-canary' | fields @timestamp, ok, @message\\n| filter @message like /\\\"ok\\\": false/ or @message like /(?i)(error|traceback|timed out)/\\n| sort @timestamp desc\\n| limit 25\"\n   }\n  },\n  {\n   \"type\": \"log\",\n   \"x\": 0,\n   \"y\": 30,\n   \"width\": 12,\n   \"height\": 6,\n   \"properties\": {\n    \"title\": \"Cold starts & memory (per day)\",\n    \"region\": \"${AWS::Region}\",\n    \"view\": \"table\",\n    \"query\": \"SOURCE '/aws/lambda/nc2-interactions' | SOURCE '/aws/lambda/nc2-archive-janitor' | filter @type = \\\"REPORT\\\"\\n| stats count(*) as runs, count(@initDuration) as coldStarts, max(@initDuration) as maxInitMs, max(@duration) as maxMs, max(@maxMemoryUsed/1000/1000) as maxMemMB by @log, bin(1d)\\n| sort bin(1d) desc\"\n   }\n  },\n  {\n   \"type\": \"log\",\n   \"x\": 12,\n   \"y\": 30,\n   \"width\": 12,\n   \"height\": 6,\n   \"properties\": {\n    \"title\": \"Errors & timeouts (all functions)\",\n    \"region\": \"${AWS::Region}\",\n    \"view\": \"table\",\n    \"query\": \"SOURCE '/aws/lambda/nc2-interactions' | SOURCE '/aws/lambda/nc2-archive-janitor' | SOURCE '/aws/lambda/nc2-canary' | fields @timestamp, @log, @message\\n| filter @message like /(?i)(error|exception|traceback|task timed out)/\\n| sort @timestamp desc\\n| limit 50\"\n   }\n  }\n ]\n}\n"
+        }
       }
     }
   },
