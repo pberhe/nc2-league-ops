@@ -47,7 +47,7 @@ If the bot is down, use Neon's command:
 - Every push to `main` deploys automatically after validation passes. Watch it under **Actions** in GitHub.
 - **Roll back:** run `git revert <bad commit>` and push. The pipeline deploys the previous version.
 - **Failed stack update:** CloudFormation rolls back by itself. The run log shows the failing resource and reason.
-- **`Not authorized to perform sts:AssumeRoleWithWebIdentity`:** the job didn't run in the `production` environment from `main`, or the trust policy on `github-deploy-nc2` changed.
+- **`Not authorized to perform sts:AssumeRoleWithWebIdentity`:** the job didn't run in the `production` environment from `main`, or the trust policy on `github-deploy-nc2` doesn't match the token's `sub`. GitHub's `sub` includes immutable IDs: `repo:pberhe@<owner-id>/nc2-league-ops@<repo-id>:environment:production`. Look up the rejected `sub` in CloudTrail (`AssumeRoleWithWebIdentity`, `userIdentity.userName`).
 
 ## Rotating the bot token
 

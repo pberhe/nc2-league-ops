@@ -75,7 +75,7 @@ flowchart LR
 ```
 
 - **No AWS keys stored anywhere.** The deploy job trades a GitHub OIDC token for temporary credentials.
-- **Narrow trust policy.** The deploy role trusts only `repo:pberhe/nc2-league-ops:environment:production`, and the `production` environment accepts deployments only from `main`. Pull requests and other branches run validation but can't assume the role.
+- **Narrow trust policy.** The deploy role trusts only the `production` environment of this repo. The `sub` claim it matches includes GitHub's immutable owner and repo IDs (`repo:pberhe@<owner-id>/nc2-league-ops@<repo-id>:environment:production`), so a deleted and re-created repo with the same name can't take over the role. The environment itself the `production` environment accepts deployments only from `main`. Pull requests and other branches run validation but can't assume the role.
 - **Split privileges.** The deploy role can only create and execute change sets on this one stack and pass one role. CloudFormation does the actual work as `cfn-exec-nc2`, which is scoped to `nc2-*` Lambdas, roles, log groups, alarms and the alert topic. It can attach only the basic Lambda execution managed policy.
 - **One deploy at a time.** A concurrency group serializes deploys. `--no-fail-on-empty-changeset` keeps docs-only commits green.
 - **Rollback** is `git revert` plus a push. CloudFormation also rolls back automatically if a stack update fails.
