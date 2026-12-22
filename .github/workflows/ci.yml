@@ -17,7 +17,7 @@ jobs:
         with: { node-version: "22" }
       - name: Syntax check Lambda sources
         run: |
-          python -m py_compile src/janitor/index.py src/rules/index.py src/canary/index.py src/unplayed/index.py
+          python -m py_compile src/*/index.py src/layer/python/nc2discord.py
           node --check src/interactions/index.js
           python -c "import json; json.load(open('src/commands.json'))"
       - name: Unit tests
@@ -29,7 +29,7 @@ jobs:
       - name: cfn-lint
         run: |
           pip install cfn-lint
-          cfn-lint infra/template.json
+          cfn-lint --ignore-checks W3002 infra/template.json  # W3002: local code paths, zipped by `cloudformation package` at deploy
 
   deploy:
     # Only main deploys, only after validation passes, one deploy at a time.

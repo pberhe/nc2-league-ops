@@ -1,27 +1,20 @@
-"""Builds infra/template.json from the Lambda sources in src/.
-
-The functions are small enough to ship as CloudFormation inline code
-(ZipFile, 4 KB limit), so no S3 bucket or packaging step is needed.
+"""Builds infra/template.json. Code paths in it are local folders; scripts/deploy.sh runs
+`aws cloudformation package` to zip them to S3 before deploying.
 Run: python3 scripts/build_template.py
 """
 import json
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-LIMIT = 4 * 1024 * 1024  # CloudFormation's inline (ZipFile) package limit
 
 
-def src(path):
-    # Strip whole-line comments and blank lines: the deployed template must stay under 51,200 bytes.
-    code = "\n".join(ln for ln in (ROOT / path).read_text().splitlines()
-                     if ln.strip() and not ln.lstrip().startswith(("#", "//"))) + "\n"
-    if len(code.encode()) > LIMIT:
-        raise SystemExit(f"{path} is too large for inline code")
-    return code
+def code(folder):
+    return f"../src/{folder}"  # relative to infra/template.json, resolved by `cloudformation package`
 
 
 TAGS = [{"Key": "project", "Value": "nc2-league-ops"}]
 # Every slash command, registered in one bulk overwrite by the janitor's "register" action
+RULES_CONFIG = json.loads((ROOT / "src" / "rules_config.json").read_text())
 COMMANDS = json.dumps(json.loads((ROOT / "src" / "commands.json").read_text()), separators=(",", ":"))
 SUB = lambda s: {"Fn::Sub": s}
 REF = lambda r: {"Ref": r}
@@ -30,16 +23,6 @@ REF = lambda r: {"Ref": r}
 def log_group(name):
     return {"Type": "AWS::Logs::LogGroup",
             "Properties": {"LogGroupName": f"/aws/lambda/{name}", "RetentionInDays": 14}}
-
-
-def errors_alarm(fn_ref, name, desc):
-    return {"Type": "AWS::CloudWatch::Alarm", "Properties": {
-        "AlarmName": name, "AlarmDescription": desc,
-        "Namespace": "AWS/Lambda", "MetricName": "Errors",
-        "Dimensions": [{"Name": "FunctionName", "Value": REF(fn_ref)}],
-        "Statistic": "Sum", "Period": 300, "EvaluationPeriods": 1, "Threshold": 1,
-        "ComparisonOperator": "GreaterThanOrEqualToThreshold", "TreatMissingData": "notBreaching",
-        "AlarmActions": [REF("AlertTopic")], "OKActions": [REF("AlertTopic")]}}
 
 
 def alarm(name, desc, metric, fn_ref, stat, threshold, period=300, evals=1, op="GreaterThanOrEqualToThreshold",
@@ -94,6 +77,11 @@ template = {
         "FlagAt": {"Type": "Number", "Default": 8},
     },
     "Resources": {
+        # ---------- Shared Discord helper (src/layer/python/nc2discord.py) ----------
+        "DiscordLayer": {"Type": "AWS::Lambda::LayerVersion", "Properties": {
+            "LayerName": "nc2-discord", "Content": code("layer"),
+            "CompatibleRuntimes": ["python3.13"], "CompatibleArchitectures": ["arm64"]}},
+
         # ---------- Janitor: does the actual channel cleanup ----------
         "JanitorRole": {"Type": "AWS::IAM::Role", "Properties": {
             "RoleName": "nc2-janitor-exec-role", "AssumeRolePolicyDocument": LAMBDA_TRUST,
@@ -101,7 +89,7 @@ template = {
             "Policies": [token_policy()]}},
         "Logs": log_group("nc2-archive-janitor"),
         "Fn": {"Type": "AWS::Lambda::Function", "DependsOn": "Logs", "Properties": {
-            "FunctionName": "nc2-archive-janitor", "Runtime": "python3.13", "Handler": "index.handler",
+            "FunctionName": "nc2-archive-janitor", "Runtime": "python3.13", "Layers": [REF("DiscordLayer")], "Handler": "index.handler",
             "Role": {"Fn::GetAtt": ["JanitorRole", "Arn"]}, "Timeout": 120, "MemorySize": 128,
             "Architectures": ["arm64"], "Tags": TAGS,
             "Description": "Deletes channels in the Game Archive category (dry_run by default)",
@@ -109,7 +97,7 @@ template = {
                 "TOKEN_PARAM": REF("BotTokenParam"), "GUILD_ID": REF("GuildId"), "APP_ID": REF("AppId"),
                 "ARCHIVE_CATEGORY": REF("ArchiveCategory"), "MAX_DELETES": REF("MaxDeletes"),
                 "COMMANDS": COMMANDS}},
-            "Code": {"ZipFile": src("src/janitor/index.py")}}},
+            "Code": code("janitor")}},
         "FnAsync": {"Type": "AWS::Lambda::EventInvokeConfig", "Properties": {
             "FunctionName": REF("Fn"), "Qualifier": "$LATEST", "MaximumRetryAttempts": 0}},
 
@@ -129,8 +117,9 @@ template = {
             "Description": "Discord interactions endpoint for NC2 slash commands",
             "Environment": {"Variables": {"PUBLIC_KEY": REF("PublicKey"), "GUILD_ID": REF("GuildId"),
                                           "JANITOR": REF("Fn"), "RULES": REF("RulesFn"),
-                                          "UNPLAYED": REF("UnplayedFn")}},
-            "Code": {"ZipFile": src("src/interactions/index.js")}}},
+                                          "UNPLAYED": REF("UnplayedFn"),
+                                          "SECTIONS": json.dumps(RULES_CONFIG["sections"])}},
+            "Code": code("interactions")}},
         "IxUrl": {"Type": "AWS::Lambda::Url", "Properties": {
             "TargetFunctionArn": {"Fn::GetAtt": ["Ix", "Arn"]}, "AuthType": "NONE"}},
         "IxUrlPerm": {"Type": "AWS::Lambda::Permission", "Properties": {
@@ -146,16 +135,15 @@ template = {
             "ManagedPolicyArns": [BASIC_EXEC], "Tags": TAGS, "Policies": [token_policy()]}},
         "RulesLogs": log_group("nc2-rules"),
         "RulesFn": {"Type": "AWS::Lambda::Function", "DependsOn": "RulesLogs", "Properties": {
-            "FunctionName": "nc2-rules", "Runtime": "python3.13", "Handler": "index.handler",
+            "FunctionName": "nc2-rules", "Runtime": "python3.13", "Layers": [REF("DiscordLayer")], "Handler": "index.handler",
             "Role": {"Fn::GetAtt": ["RulesRole", "Arn"]}, "Timeout": 15, "MemorySize": 128,
             "Architectures": ["arm64"], "Tags": TAGS,
             "Description": "Answers /rules by topic or keyword from the #league-rules message",
             "Environment": {"Variables": {
                 "TOKEN_PARAM": REF("BotTokenParam"), "APP_ID": REF("AppId"),
                 "RULES_CHANNEL_ID": REF("RulesChannelId"),
-                "RULES_CONFIG": json.dumps(json.loads((ROOT / "src" / "rules_config.json").read_text()),
-                                           separators=(",", ":"))}},
-            "Code": {"ZipFile": src("src/rules/index.py")}}},
+                "RULES_CONFIG": json.dumps(RULES_CONFIG, separators=(",", ":"))}},
+            "Code": code("rules")}},
         "RulesAsync": {"Type": "AWS::Lambda::EventInvokeConfig", "Properties": {
             "FunctionName": REF("RulesFn"), "Qualifier": "$LATEST", "MaximumRetryAttempts": 0}},
 
@@ -170,7 +158,7 @@ template = {
                      "Resource": SUB("arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:nc2-unplayed")}]}}]}},
         "UnplayedLogs": log_group("nc2-unplayed"),
         "UnplayedFn": {"Type": "AWS::Lambda::Function", "DependsOn": "UnplayedLogs", "Properties": {
-            "FunctionName": "nc2-unplayed", "Runtime": "python3.13", "Handler": "index.handler",
+            "FunctionName": "nc2-unplayed", "Runtime": "python3.13", "Layers": [REF("DiscordLayer")], "Handler": "index.handler",
             "Role": {"Fn::GetAtt": ["UnplayedRole", "Arn"]}, "Timeout": 60, "MemorySize": 256,
             "Architectures": ["arm64"], "Tags": TAGS,
             "Description": "Counts regular-season unplayed games per owner from Neon; alerts commishes at thresholds",
@@ -179,7 +167,7 @@ template = {
                 "NEON_LEAGUE": REF("NeonLeague"), "COMMISH_CHANNEL_ID": REF("CommishChannelId"),
                 "ALERT_ROLES": REF("AlertRoles"), "WARN_AT": REF("WarnAt"), "FLAG_AT": REF("FlagAt"),
                 "STATE_PARAM": "/nc2/unplayed/alerted"}},
-            "Code": {"ZipFile": src("src/unplayed/index.py")}}},
+            "Code": code("unplayed")}},
         "UnplayedAsync": {"Type": "AWS::Lambda::EventInvokeConfig", "Properties": {
             "FunctionName": REF("UnplayedFn"), "Qualifier": "$LATEST", "MaximumRetryAttempts": 0}},
         "UnplayedUrl": {"Type": "AWS::Lambda::Url", "Properties": {
@@ -195,21 +183,25 @@ template = {
         "AlertTopic": {"Type": "AWS::SNS::Topic", "Properties": {
             "TopicName": "nc2-alerts", "DisplayName": "NC2 Alerts", "Tags": TAGS,
             "Subscription": [{"Protocol": "email", "Endpoint": REF("AlertEmail")}]}},
-        "JanitorErrorAlarm": errors_alarm(
-            "Fn", "nc2-archive-janitor-errors",
+        "JanitorErrorAlarm": alarm(
+            "nc2-archive-janitor-errors",
             "Archive Janitor failed (Discord error, safety stop, or failed deletes). "
-            "Check /aws/lambda/nc2-archive-janitor logs."),
-        "RulesErrorAlarm": errors_alarm(
-            "RulesFn", "nc2-rules-errors",
+            "Check /aws/lambda/nc2-archive-janitor logs.",
+            "Errors", "Fn", "Sum", 1),
+        "RulesErrorAlarm": alarm(
+            "nc2-rules-errors",
             "/rules couldn't read #league-rules (Message Content Intent or channel permissions) or Discord failed. "
-            "Check /aws/lambda/nc2-rules logs."),
-        "UnplayedErrorAlarm": errors_alarm(
-            "UnplayedFn", "nc2-unplayed-errors",
+            "Check /aws/lambda/nc2-rules logs.",
+            "Errors", "RulesFn", "Sum", 1),
+        "UnplayedErrorAlarm": alarm(
+            "nc2-unplayed-errors",
             "Unplayed-games check failed (Neon API, Discord post, or a commish role name changed). "
-            "Check /aws/lambda/nc2-unplayed logs."),
-        "InteractionsErrorAlarm": errors_alarm(
-            "Ix", "nc2-interactions-errors",
-            "Slash command endpoint crashed. Check /aws/lambda/nc2-interactions logs."),
+            "Check /aws/lambda/nc2-unplayed logs.",
+            "Errors", "UnplayedFn", "Sum", 1),
+        "InteractionsErrorAlarm": alarm(
+            "nc2-interactions-errors",
+            "Slash command endpoint crashed. Check /aws/lambda/nc2-interactions logs.",
+            "Errors", "Ix", "Sum", 1),
 
         # ---------- SLO measurement (see docs/slo.md) ----------
         "FailedDeletesMetric": metric_filter("Logs", "{ $.failed_count > 0 }", "FailedDeletes", "$.failed_count"),
@@ -246,7 +238,7 @@ template = {
             "ManagedPolicyArns": [BASIC_EXEC], "Tags": TAGS, "Policies": [token_policy()]}},
         "CanaryLogs": log_group("nc2-canary"),
         "Canary": {"Type": "AWS::Lambda::Function", "DependsOn": "CanaryLogs", "Properties": {
-            "FunctionName": "nc2-canary", "Runtime": "python3.13", "Handler": "index.handler",
+            "FunctionName": "nc2-canary", "Runtime": "python3.13", "Layers": [REF("DiscordLayer")], "Handler": "index.handler",
             "Role": {"Fn::GetAtt": ["CanaryRole", "Arn"]}, "Timeout": 30, "MemorySize": 128,
             "Architectures": ["arm64"], "Tags": TAGS,
             "Description": "Hourly check that Discord can still deliver /clear-archive and /rules to this stack",
@@ -254,7 +246,7 @@ template = {
                 "TOKEN_PARAM": REF("BotTokenParam"), "GUILD_ID": REF("GuildId"), "APP_ID": REF("AppId"),
                 "PUBLIC_KEY": REF("PublicKey"), "ARCHIVE_CATEGORY": REF("ArchiveCategory"),
                 "ENDPOINT_URL": {"Fn::GetAtt": ["IxUrl", "FunctionUrl"]}}},
-            "Code": {"ZipFile": src("src/canary/index.py")}}},
+            "Code": code("canary")}},
         "CanarySchedule": {"Type": "AWS::Events::Rule", "Properties": {
             "Name": "nc2-canary-hourly", "ScheduleExpression": "rate(1 hour)", "State": "ENABLED",
             "Targets": [{"Id": "canary", "Arn": {"Fn::GetAtt": ["Canary", "Arn"]}}]}},
@@ -274,8 +266,7 @@ template = {
         # ---------- Dashboard ----------
         "Dashboard": {"Type": "AWS::CloudWatch::Dashboard", "Properties": {
             "DashboardName": "nc2-league-ops",
-            "DashboardBody": SUB(json.dumps(json.loads((ROOT / "infra" / "dashboard.json").read_text()),
-                                            separators=(",", ":")))}},
+            "DashboardBody": SUB((ROOT / "infra" / "dashboard.json").read_text())}},
     },
     "Outputs": {"UnplayedWebhookUrl": {
         "Description": "Paste into Neon > Administration > Imports > Import webhook",

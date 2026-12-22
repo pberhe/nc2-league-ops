@@ -1,33 +1,6 @@
-import json, os, time, urllib.request, urllib.error, boto3
-API = "https://discord.com/api/v10"
+import json, os
+from nc2discord import request, edit_reply
 E = os.environ
-_tok = None
-
-
-def tok():
-    global _tok
-    if _tok is None:
-        _tok = boto3.client("ssm").get_parameter(Name=E["TOKEN_PARAM"], WithDecryption=True)["Parameter"]["Value"]
-    return _tok
-
-
-def call(m, p, body=None):
-    for _ in range(5):
-        h = {"Authorization": "Bot " + tok(), "User-Agent": "DiscordBot (nc2-janitor, 1.1)",
-             "X-Audit-Log-Reason": "NC2 Janitor", "Content-Type": "application/json"}
-        req = urllib.request.Request(API + p, method=m, headers=h, data=json.dumps(body).encode() if body is not None else None)
-        try:
-            with urllib.request.urlopen(req, timeout=10) as r:
-                b = r.read()
-                return json.loads(b) if b else None
-        except urllib.error.HTTPError as e:
-            raw = e.read()
-            if e.code == 429:
-                time.sleep(float(json.loads(raw or b"{}").get("retry_after", 1)) + 0.25)
-                continue
-            raise RuntimeError(f"{m} {p} -> HTTP {e.code}: {raw[:200]!r}")
-    raise RuntimeError(f"{m} {p} rate limited")
-
 
 CMD = json.loads(E["COMMANDS"])  # every slash command, from src/commands.json
 
@@ -35,7 +8,7 @@ CMD = json.loads(E["COMMANDS"])  # every slash command, from src/commands.json
 def cleanup(dry):
     g = E["GUILD_ID"]
     cn = E.get("ARCHIVE_CATEGORY", "Game Archive").lower()
-    chans = call("GET", f"/guilds/{g}/channels")
+    chans = request("GET", f"/guilds/{g}/channels")
     cats = [c for c in chans if c["type"] == 4 and c["name"].strip().lower() == cn]
     if len(cats) != 1:
         raise RuntimeError(f"Expected 1 '{cn}' category, found {len(cats)}")
@@ -47,7 +20,7 @@ def cleanup(dry):
         raise RuntimeError(f"Safety stop: {len(t)} channels is over MAX_DELETES")
     for c in t:
         try:
-            call("DELETE", f"/channels/{c['id']}")
+            request("DELETE", f"/channels/{c['id']}", headers={"X-Audit-Log-Reason": "NC2 Janitor"})
             out["deleted"].append(c["name"])
         except Exception as e:
             out["failed"].append(f"{c['name']}: {e}")
@@ -68,7 +41,7 @@ def msg(o):
 def handler(ev, ctx):
     ev = ev or {}
     if ev.get("action") == "register":
-        return call("PUT", f"/applications/{E['APP_ID']}/guilds/{E['GUILD_ID']}/commands", CMD)
+        return request("PUT", f"/applications/{E['APP_ID']}/guilds/{E['GUILD_ID']}/commands", CMD)
     itok = ev.get("interaction_token")
     try:
         o = cleanup(ev.get("dry_run", True))
@@ -77,7 +50,7 @@ def handler(ev, ctx):
         o, text, err = {"error": str(e)}, f"Janitor error: {e}"[:1900], True
     print(json.dumps({"user": ev.get("user"), **o, "deleted_count": len(o.get("deleted", [])), "failed_count": len(o.get("failed", []))}))
     if itok:
-        call("PATCH", f"/webhooks/{E['APP_ID']}/{itok}/messages/@original", {"content": text[:1990]})
+        edit_reply(itok, {"content": text[:1990]})
     if err:
         raise RuntimeError(text)
     return o

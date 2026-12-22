@@ -1,7 +1,7 @@
 # Force-loss tracker (see README): Neon import webhook -> alerts, /unplayed -> report
-import base64, json, os, re, time, urllib.request, urllib.error
+import base64, json, os, re
+from nc2discord import request, edit_reply
 E = os.environ
-D = "https://discord.com/api/v10"
 N = "https://neonsportz.com/api/leagues/" + E["NEON_LEAGUE"]
 WARN, FLAG = int(E["WARN_AT"]), int(E["FLAG_AT"])
 _c = {}
@@ -12,29 +12,6 @@ def aws(name):
         import boto3
         _c[name] = boto3.client(name)
     return _c[name]
-
-
-def tok():
-    if "tok" not in _c:
-        _c["tok"] = aws("ssm").get_parameter(Name=E["TOKEN_PARAM"], WithDecryption=True)["Parameter"]["Value"]
-    return _c["tok"]
-
-
-def http(url, m="GET", body=None, bot=False):
-    h = {"User-Agent": "DiscordBot (nc2-unplayed, 1)", "Content-Type": "application/json"}
-    if bot:
-        h["Authorization"] = "Bot " + tok()
-    req = urllib.request.Request(url, method=m, headers=h, data=None if body is None else json.dumps(body).encode())
-    for _ in range(4):
-        try:
-            with urllib.request.urlopen(req, timeout=15) as r:
-                b = r.read()
-                return json.loads(b) if b else None
-        except urllib.error.HTTPError as e:
-            if e.code != 429:
-                raise RuntimeError(f"{m} {url.split('?')[0]} -> HTTP {e.code}")
-            time.sleep(float(e.headers.get("Retry-After") or 2))
-    raise RuntimeError(f"{url} rate limited")
 
 
 def count(games):
@@ -54,11 +31,11 @@ def count(games):
 
 
 def tally():
-    lg = http(N + "/")
+    lg = request("GET", N + "/", bot=False)
     url = f"{N}/games/?size=100&stageIndex=1&seasonIndex={lg['season']}"
     games = []
     while url:
-        j = http(url)
+        j = request("GET", url, bot=False)
         games += j["results"]
         url = j.get("next")
     return lg["season"], lg.get("calendar_year"), count(games)
@@ -94,10 +71,10 @@ def check():
     todo = due(season, c, seen)
     if todo:
         want = {norm(x) for x in E["ALERT_ROLES"].split(",")}
-        ids = [r["id"] for r in http(f"{D}/guilds/{E['GUILD_ID']}/roles", bot=True) if norm(r["name"]) in want]
+        ids = [r["id"] for r in request("GET", f"/guilds/{E['GUILD_ID']}/roles") if norm(r["name"]) in want]
         text = " ".join(f"<@&{i}>" for i in ids) + f"\n**Force losses, {year} regular season** (warn {WARN}, boot at {FLAG})\n"
-        http(f"{D}/channels/{E['COMMISH_CHANNEL_ID']}/messages", "POST",
-             {"content": text + "\n".join(line(*t) for t in todo), "allowed_mentions": {"roles": ids}}, bot=True)
+        request("POST", f"/channels/{E['COMMISH_CHANNEL_ID']}/messages",
+                {"content": text + "\n".join(line(*t) for t in todo), "allowed_mentions": {"roles": ids}})
         for lv, ab, r in todo:
             seen |= {f"{season}:{ab}:{r['id']}:{x}" for x in (WARN, FLAG) if x <= lv}
         keep = sorted(k for k in seen if k.startswith(f"{season}:"))
@@ -107,18 +84,30 @@ def check():
     print(json.dumps({"season": season, "alerts": [t[1] for t in todo]}))
 
 
+def webhook(ev, ctx):
+    # Neon doesn't sign webhooks, so a call only triggers a fresh read of Neon. Anything else gets 400
+    # (no crash, no alert email, and Neon doesn't retry 4xx).
+    try:
+        b = ev.get("body") or ""
+        event = json.loads(base64.b64decode(b) if ev.get("isBase64Encoded") else b).get("event")
+    except (ValueError, TypeError, AttributeError):
+        event = None
+    headers = {k.lower(): v for k, v in (ev.get("headers") or {}).items()}
+    if event != "league_import_completed" or "x-neonsportz-event" not in headers:
+        return {"statusCode": 400, "body": "not a NeonSportz import event"}
+    aws("lambda").invoke(FunctionName=ctx.function_name, InvocationType="Event", Payload=b"{}")
+    return {"statusCode": 202, "body": "ok"}
+
+
 def handler(ev, ctx):
     ev = ev or {}
-    if "requestContext" in ev:  # Neon webhook: unsigned, so it only triggers a fresh read of Neon
-        b = ev.get("body") or "{}"
-        if json.loads(base64.b64decode(b) if ev.get("isBase64Encoded") else b).get("event") == "league_import_completed":
-            aws("lambda").invoke(FunctionName=ctx.function_name, InvocationType="Event", Payload=b'{}')
-        return {"statusCode": 202, "body": "ok"}
+    if "requestContext" in ev:
+        return webhook(ev, ctx)
     if ev.get("action") != "report":
         return check()
     season, year, c = tally()
     rows = sorted(c.items(), key=lambda x: -x[1]["fl"])
     body = "\n".join(f"`{r['fl']:>2}` **{ab}** {r['owner']}" for ab, r in rows)
-    http(f"{D}/webhooks/{E['APP_ID']}/{ev['interaction_token']}/messages/@original", "PATCH",
-         {"content": f"**Force losses, {year} regular season** (warn {WARN}, boot at {FLAG})\n" + (body or "None yet."),
-          "allowed_mentions": {"parse": []}})
+    edit_reply(ev["interaction_token"], {
+        "content": f"**Force losses, {year} regular season** (warn {WARN}, boot at {FLAG})\n" + (body or "None yet."),
+        "allowed_mentions": {"parse": []}})

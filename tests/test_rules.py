@@ -1,6 +1,7 @@
-import importlib.util, os, pathlib, unittest
+import importlib.util, os, pathlib, sys, unittest
 
 ROOT = pathlib.Path(__file__).parent.parent
+sys.path.insert(0, str(ROOT / "src/layer/python"))  # the nc2discord layer
 os.environ["RULES_CONFIG"] = (ROOT / "src/rules_config.json").read_text()
 
 spec = importlib.util.spec_from_file_location("rules", ROOT / "src/rules/index.py")

@@ -1,6 +1,7 @@
-import importlib.util, os, pathlib, unittest
+import importlib.util, os, pathlib, sys, unittest
 
 ROOT = pathlib.Path(__file__).parent.parent
+sys.path.insert(0, str(ROOT / "src/layer/python"))  # the nc2discord layer
 os.environ.update(NEON_LEAGUE="NC3", WARN_AT="6", FLAG_AT="8")
 spec = importlib.util.spec_from_file_location("unplayed", ROOT / "src/unplayed/index.py")
 up = importlib.util.module_from_spec(spec)
@@ -71,6 +72,35 @@ class DueTests(unittest.TestCase):
     def test_alert_line(self):
         self.assertIn("8 force losses", up.line(8, "NYJ", self.rows(8)["NYJ"]))
         self.assertIn("boot", up.line(8, "NYJ", self.rows(8)["NYJ"]))
+
+
+class Ctx:
+    function_name = "nc2-unplayed"
+
+
+class WebhookTests(unittest.TestCase):
+    def setUp(self):
+        self.invoked = []
+        up._c["lambda"] = type("L", (), {"invoke": lambda _, **kw: self.invoked.append(kw)})()
+
+    def call(self, body, headers=None, b64=False):
+        return up.handler({"requestContext": {}, "body": body, "isBase64Encoded": b64,
+                           "headers": headers if headers is not None else {"X-NeonSportz-Event": "league_import_completed"}}, Ctx())
+
+    def test_neon_import_event_starts_a_check(self):
+        self.assertEqual(self.call('{"event": "league_import_completed"}')["statusCode"], 202)
+        self.assertEqual(len(self.invoked), 1)
+
+    def test_junk_gets_400_without_crashing_or_checking(self):
+        for body in ("not json", "[]", "", '{"event": "other"}', "\x00"):
+            self.assertEqual(self.call(body)["statusCode"], 400, body)
+        self.assertEqual(self.call('{"event": "league_import_completed"}', headers={})["statusCode"], 400)
+        self.assertEqual(self.invoked, [])
+
+    def test_base64_body(self):
+        import base64
+        b = base64.b64encode(b'{"event": "league_import_completed"}').decode()
+        self.assertEqual(self.call(b, b64=True)["statusCode"], 202)
 
 
 class RoleNameTests(unittest.TestCase):

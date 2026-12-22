@@ -7,7 +7,7 @@ const ok=o=>({statusCode:200,headers:{'content-type':'application/json'},body:JS
 const say=t=>ok({type:4,data:{content:t,flags:64}});
 // perm: Discord permission bit the caller needs (16 = Manage Channels, 0 = anyone)
 // flags: 64 = only the caller sees the reply, 4096 = public but silent (no notifications)
-const SECTIONS=['General','Trading','Scheduling','Position changes','Streaming','Gameplay','4th down'];
+const SECTIONS=JSON.parse(E.SECTIONS||'[]'); // /rules autocomplete, from src/rules_config.json
 const CMDS={
   'clear-archive':{fn:E.JANITOR,perm:16n,flags:64,args:o=>({dry_run:(o.mode||'delete')!=='delete'})},
   'rules':{fn:E.RULES,perm:0n,flags:4096,args:o=>({query:o.search})},

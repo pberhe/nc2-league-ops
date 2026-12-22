@@ -13,16 +13,16 @@ if [[ -n "${CFN_ROLE_ARN:-}" ]]; then
   ROLE_ARGS=(--role-arn "$CFN_ROLE_ARN")
 fi
 
+ACCOUNT="$(aws sts get-caller-identity --query Account --output text)"
+BUCKET="${ARTIFACT_BUCKET:-nc2-league-ops-artifacts-$ACCOUNT}"
+PACKAGED="$(mktemp --suffix=.json)"
+
 python3 scripts/build_template.py
-# CloudFormation takes inline templates up to 51,200 bytes. The committed template is
-# pretty-printed for review; deploy a minified copy so no S3 bucket is needed.
-DEPLOY_TEMPLATE="$(mktemp --suffix=.json)"
-python3 -c "import json,sys; json.dump(json.load(open('infra/template.json')), open(sys.argv[1],'w'), separators=(',',':'), ensure_ascii=False)" "$DEPLOY_TEMPLATE"
-SIZE=$(wc -c < "$DEPLOY_TEMPLATE")
-echo "deploy template: $SIZE bytes (limit 51200)"
-if (( SIZE > 51200 )); then echo "Template too large even minified; move to an S3 bucket" >&2; exit 1; fi
+# Zip each src/ folder to S3 and point the template at it (also lifts the 51,200-byte inline template limit)
+aws cloudformation package --region "$REGION" --template-file infra/template.json --use-json \
+  --s3-bucket "$BUCKET" --s3-prefix packages --output-template-file "$PACKAGED"
 aws cloudformation deploy --region "$REGION" --stack-name "$STACK" \
-  --template-file "$DEPLOY_TEMPLATE" --capabilities CAPABILITY_NAMED_IAM \
+  --template-file "$PACKAGED" --s3-bucket "$BUCKET" --s3-prefix templates --capabilities CAPABILITY_NAMED_IAM \
   --tags project=nc2-league-ops --no-fail-on-empty-changeset "${ROLE_ARGS[@]}" \
   --parameter-overrides GuildId="$GUILD_ID" AppId="$APP_ID" PublicKey="$PUBLIC_KEY" AlertEmail="$ALERT_EMAIL"
 
