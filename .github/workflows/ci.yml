@@ -29,7 +29,7 @@ jobs:
       - name: cfn-lint
         run: |
           pip install cfn-lint
-          cfn-lint --ignore-checks W3002 infra/template.json  # W3002: local code paths, zipped by `cloudformation package` at deploy
+          cfn-lint infra/template.json --ignore-checks W3002  # W3002: local code paths, zipped by cloudformation package at deploy
 
   deploy:
     # Only main deploys, only after validation passes, one deploy at a time.
