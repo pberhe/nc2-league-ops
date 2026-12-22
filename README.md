@@ -37,7 +37,7 @@ flowchart LR
 | `/rules scheduling` | A section name (or a start of one, or an alias like `fw` or `trades`) posts that whole section. Discord suggests section names as you type. |
 | `/rules can I move a CB to S` | Anything else is a keyword search: filler words are dropped, and the lines matching the most remaining words are posted, grouped by section. |
 | `/rules` | Lists the sections and links #league-rules. |
-| `/unplayed` | Commish-only: every owner's force losses this regular season, visible only to the caller. |
+| `/unplayed` | Commish-only: every owner's force losses this regular season, posted publicly but silently in the channel where it's run. |
 
 **Force-loss alerts.** Owners are booted at 8 force losses in a season. After every import, Neon calls `nc2-unplayed` through its import webhook. The function reads this season's regular-season games (weeks 1–18; no preseason or playoffs) from Neon's public API and counts, per owner, every game where the opponent was given the force win. Fair sims and played games don't count. At **6** it posts a heads-up in #commish-corner and at **8** a boot alert, pinging @Commish and @co commishes. Each owner is alerted once per level per season (state in one SSM parameter); a new owner on the same team starts fresh. Neon doesn't sign webhook calls, so the webhook only *triggers* a fresh read of Neon: a forged call can't change the counts or repeat alerts.
 

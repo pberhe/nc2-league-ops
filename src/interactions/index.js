@@ -11,7 +11,7 @@ const SECTIONS=['General','Trading','Scheduling','Position changes','Streaming',
 const CMDS={
   'clear-archive':{fn:E.JANITOR,perm:16n,flags:64,args:o=>({dry_run:(o.mode||'delete')!=='delete'})},
   'rules':{fn:E.RULES,perm:0n,flags:4096,args:o=>({query:o.search})},
-  'unplayed':{fn:E.UNPLAYED,perm:16n,flags:64,args:()=>({action:'report'})}
+  'unplayed':{fn:E.UNPLAYED,perm:16n,flags:4096,args:()=>({action:'report'})}
 };
 exports.handler=async ev=>{
   const h=ev.headers||{};

@@ -120,4 +120,5 @@ def handler(ev, ctx):
     rows = sorted(c.items(), key=lambda x: -x[1]["fl"])
     body = "\n".join(f"`{r['fl']:>2}` **{ab}** {r['owner']}" for ab, r in rows)
     http(f"{D}/webhooks/{E['APP_ID']}/{ev['interaction_token']}/messages/@original", "PATCH",
-         {"content": f"**Force losses, {year} regular season** (warn {WARN}, boot at {FLAG})\n" + (body or "None yet.")})
+         {"content": f"**Force losses, {year} regular season** (warn {WARN}, boot at {FLAG})\n" + (body or "None yet."),
+          "allowed_mentions": {"parse": []}})
