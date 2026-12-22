@@ -1,0 +1,28 @@
+[
+  {
+    "name": "clear-archive",
+    "description": "Delete last week's game channels from Game Archive (run before importing)",
+    "default_member_permissions": "16",
+    "options": [
+      {"type": 3, "name": "mode", "description": "Delete (default) removes the channels; Preview only lists them",
+       "choices": [{"name": "Delete", "value": "delete"}, {"name": "Preview", "value": "preview"}]}
+    ]
+  },
+  {
+    "name": "rules",
+    "description": "Show the league rules by topic or keyword (read live from #league-rules)",
+    "options": [
+      {"type": 3, "name": "topic", "description": "Which section of the rules",
+       "choices": [
+         {"name": "General (mode, quarters, advance)", "value": "general"},
+         {"name": "Trading", "value": "trading"},
+         {"name": "Scheduling (12-hour rule, FW)", "value": "scheduling"},
+         {"name": "Position changes", "value": "position"},
+         {"name": "Streaming", "value": "streaming"},
+         {"name": "Gameplay", "value": "gameplay"},
+         {"name": "4th down", "value": "4th"}
+       ]},
+      {"type": 3, "name": "search", "description": "Show every rule line containing these words", "max_length": 50}
+    ]
+  }
+]

@@ -1,6 +1,6 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "NC2 League Ops: Discord /clear-archive slash command that clears the Game Archive category",
+  "Description": "NC2 League Ops: Discord slash commands /clear-archive and /rules for the NO CORRUPTION 2 league",
   "Parameters": {
     "GuildId": {
       "Type": "String",
@@ -31,6 +31,11 @@
     "AlertEmail": {
       "Type": "String",
       "Description": "Where failure alerts are emailed"
+    },
+    "RulesChannelId": {
+      "Type": "String",
+      "Default": "1544119045790502922",
+      "Description": "Discord channel that holds the league rules message"
     }
   },
   "Resources": {
@@ -138,11 +143,12 @@
             },
             "MAX_DELETES": {
               "Ref": "MaxDeletes"
-            }
+            },
+            "COMMANDS": "[{\"name\":\"clear-archive\",\"description\":\"Delete last week's game channels from Game Archive (run before importing)\",\"default_member_permissions\":\"16\",\"options\":[{\"type\":3,\"name\":\"mode\",\"description\":\"Delete (default) removes the channels; Preview only lists them\",\"choices\":[{\"name\":\"Delete\",\"value\":\"delete\"},{\"name\":\"Preview\",\"value\":\"preview\"}]}]},{\"name\":\"rules\",\"description\":\"Show the league rules by topic or keyword (read live from #league-rules)\",\"options\":[{\"type\":3,\"name\":\"topic\",\"description\":\"Which section of the rules\",\"choices\":[{\"name\":\"General (mode, quarters, advance)\",\"value\":\"general\"},{\"name\":\"Trading\",\"value\":\"trading\"},{\"name\":\"Scheduling (12-hour rule, FW)\",\"value\":\"scheduling\"},{\"name\":\"Position changes\",\"value\":\"position\"},{\"name\":\"Streaming\",\"value\":\"streaming\"},{\"name\":\"Gameplay\",\"value\":\"gameplay\"},{\"name\":\"4th down\",\"value\":\"4th\"}]},{\"type\":3,\"name\":\"search\",\"description\":\"Show every rule line containing these words\",\"max_length\":50}]}]"
           }
         },
         "Code": {
-          "ZipFile": "import json, os, time, urllib.request, urllib.error, boto3\nAPI = \"https://discord.com/api/v10\"\nE = os.environ\n_tok = None\n\n\ndef tok():\n    global _tok\n    if _tok is None:\n        _tok = boto3.client(\"ssm\").get_parameter(Name=E[\"TOKEN_PARAM\"], WithDecryption=True)[\"Parameter\"][\"Value\"]\n    return _tok\n\n\ndef call(m, p, body=None):\n    for _ in range(5):\n        h = {\"Authorization\": \"Bot \" + tok(), \"User-Agent\": \"DiscordBot (nc2-janitor, 1.1)\",\n             \"X-Audit-Log-Reason\": \"NC2 Janitor\", \"Content-Type\": \"application/json\"}\n        req = urllib.request.Request(API + p, method=m, headers=h, data=json.dumps(body).encode() if body is not None else None)\n        try:\n            with urllib.request.urlopen(req, timeout=10) as r:\n                b = r.read()\n                return json.loads(b) if b else None\n        except urllib.error.HTTPError as e:\n            raw = e.read()\n            if e.code == 429:\n                time.sleep(float(json.loads(raw or b\"{}\").get(\"retry_after\", 1)) + 0.25)\n                continue\n            raise RuntimeError(f\"{m} {p} -> HTTP {e.code}: {raw[:200]!r}\")\n    raise RuntimeError(f\"{m} {p} rate limited\")\n\n\nCMD = [{\"name\": \"clear-archive\", \"description\": \"Delete last week's game channels from Game Archive (run before importing)\",\n        \"default_member_permissions\": \"16\",\n        \"options\": [{\"type\": 3, \"name\": \"mode\", \"description\": \"Delete (default) removes the channels; Preview only lists them\",\n                     \"choices\": [{\"name\": \"Delete\", \"value\": \"delete\"}, {\"name\": \"Preview\", \"value\": \"preview\"}]}]}]\n\n\ndef cleanup(dry):\n    g = E[\"GUILD_ID\"]\n    cn = E.get(\"ARCHIVE_CATEGORY\", \"Game Archive\").lower()\n    chans = call(\"GET\", f\"/guilds/{g}/channels\")\n    cats = [c for c in chans if c[\"type\"] == 4 and c[\"name\"].strip().lower() == cn]\n    if len(cats) != 1:\n        raise RuntimeError(f\"Expected 1 '{cn}' category, found {len(cats)}\")\n    t = sorted([c for c in chans if c.get(\"parent_id\") == cats[0][\"id\"]], key=lambda c: c.get(\"position\", 0))\n    out = {\"found\": len(t), \"channels\": [c[\"name\"] for c in t], \"dry_run\": dry, \"deleted\": [], \"failed\": []}\n    if dry:\n        return out\n    if len(t) > int(E.get(\"MAX_DELETES\", \"40\")):\n        raise RuntimeError(f\"Safety stop: {len(t)} channels is over MAX_DELETES\")\n    for c in t:\n        try:\n            call(\"DELETE\", f\"/channels/{c['id']}\")\n            out[\"deleted\"].append(c[\"name\"])\n        except Exception as e:\n            out[\"failed\"].append(f\"{c['name']}: {e}\")\n    return out\n\n\ndef msg(o):\n    ls = \"\\n\".join(\"- \" + n for n in o[\"channels\"][:40])\n    if o[\"dry_run\"]:\n        s = f\"**Preview:** {o['found']} channel(s) in Game Archive would be deleted.\\n{ls}\"\n        return s + (\"\\nRun `/clear-archive` to delete them.\" if o[\"found\"] else \"\\nNothing to clean. Go ahead and import.\")\n    s = f\"**Deleted {len(o['deleted'])} of {o['found']}** Game Archive channel(s).\"\n    if o[\"failed\"]:\n        return s + \"\\nFailed:\\n\" + \"\\n\".join(o[\"failed\"])[:1500]\n    return s + \"\\nArchive is clear. Press Import in Neon.\"\n\n\ndef handler(ev, ctx):\n    ev = ev or {}\n    if ev.get(\"action\") == \"register\":\n        return call(\"PUT\", f\"/applications/{E['APP_ID']}/guilds/{E['GUILD_ID']}/commands\", CMD)\n    itok = ev.get(\"interaction_token\")\n    try:\n        o = cleanup(ev.get(\"dry_run\", True))\n        text, err = msg(o), bool(o[\"failed\"])\n    except Exception as e:\n        o, text, err = {\"error\": str(e)}, f\"Janitor error: {e}\"[:1900], True\n    print(json.dumps({\"user\": ev.get(\"user\"), **o, \"deleted_count\": len(o.get(\"deleted\", [])), \"failed_count\": len(o.get(\"failed\", []))}))\n    if itok:\n        call(\"PATCH\", f\"/webhooks/{E['APP_ID']}/{itok}/messages/@original\", {\"content\": text[:1990]})\n    if err:\n        raise RuntimeError(text)\n    return o\n"
+          "ZipFile": "import json, os, time, urllib.request, urllib.error, boto3\nAPI = \"https://discord.com/api/v10\"\nE = os.environ\n_tok = None\n\n\ndef tok():\n    global _tok\n    if _tok is None:\n        _tok = boto3.client(\"ssm\").get_parameter(Name=E[\"TOKEN_PARAM\"], WithDecryption=True)[\"Parameter\"][\"Value\"]\n    return _tok\n\n\ndef call(m, p, body=None):\n    for _ in range(5):\n        h = {\"Authorization\": \"Bot \" + tok(), \"User-Agent\": \"DiscordBot (nc2-janitor, 1.1)\",\n             \"X-Audit-Log-Reason\": \"NC2 Janitor\", \"Content-Type\": \"application/json\"}\n        req = urllib.request.Request(API + p, method=m, headers=h, data=json.dumps(body).encode() if body is not None else None)\n        try:\n            with urllib.request.urlopen(req, timeout=10) as r:\n                b = r.read()\n                return json.loads(b) if b else None\n        except urllib.error.HTTPError as e:\n            raw = e.read()\n            if e.code == 429:\n                time.sleep(float(json.loads(raw or b\"{}\").get(\"retry_after\", 1)) + 0.25)\n                continue\n            raise RuntimeError(f\"{m} {p} -> HTTP {e.code}: {raw[:200]!r}\")\n    raise RuntimeError(f\"{m} {p} rate limited\")\n\n\nCMD = json.loads(E[\"COMMANDS\"])  # every slash command, from src/commands.json\n\n\ndef cleanup(dry):\n    g = E[\"GUILD_ID\"]\n    cn = E.get(\"ARCHIVE_CATEGORY\", \"Game Archive\").lower()\n    chans = call(\"GET\", f\"/guilds/{g}/channels\")\n    cats = [c for c in chans if c[\"type\"] == 4 and c[\"name\"].strip().lower() == cn]\n    if len(cats) != 1:\n        raise RuntimeError(f\"Expected 1 '{cn}' category, found {len(cats)}\")\n    t = sorted([c for c in chans if c.get(\"parent_id\") == cats[0][\"id\"]], key=lambda c: c.get(\"position\", 0))\n    out = {\"found\": len(t), \"channels\": [c[\"name\"] for c in t], \"dry_run\": dry, \"deleted\": [], \"failed\": []}\n    if dry:\n        return out\n    if len(t) > int(E.get(\"MAX_DELETES\", \"40\")):\n        raise RuntimeError(f\"Safety stop: {len(t)} channels is over MAX_DELETES\")\n    for c in t:\n        try:\n            call(\"DELETE\", f\"/channels/{c['id']}\")\n            out[\"deleted\"].append(c[\"name\"])\n        except Exception as e:\n            out[\"failed\"].append(f\"{c['name']}: {e}\")\n    return out\n\n\ndef msg(o):\n    ls = \"\\n\".join(\"- \" + n for n in o[\"channels\"][:40])\n    if o[\"dry_run\"]:\n        s = f\"**Preview:** {o['found']} channel(s) in Game Archive would be deleted.\\n{ls}\"\n        return s + (\"\\nRun `/clear-archive` to delete them.\" if o[\"found\"] else \"\\nNothing to clean. Go ahead and import.\")\n    s = f\"**Deleted {len(o['deleted'])} of {o['found']}** Game Archive channel(s).\"\n    if o[\"failed\"]:\n        return s + \"\\nFailed:\\n\" + \"\\n\".join(o[\"failed\"])[:1500]\n    return s + \"\\nArchive is clear. Press Import in Neon.\"\n\n\ndef handler(ev, ctx):\n    ev = ev or {}\n    if ev.get(\"action\") == \"register\":\n        return call(\"PUT\", f\"/applications/{E['APP_ID']}/guilds/{E['GUILD_ID']}/commands\", CMD)\n    itok = ev.get(\"interaction_token\")\n    try:\n        o = cleanup(ev.get(\"dry_run\", True))\n        text, err = msg(o), bool(o[\"failed\"])\n    except Exception as e:\n        o, text, err = {\"error\": str(e)}, f\"Janitor error: {e}\"[:1900], True\n    print(json.dumps({\"user\": ev.get(\"user\"), **o, \"deleted_count\": len(o.get(\"deleted\", [])), \"failed_count\": len(o.get(\"failed\", []))}))\n    if itok:\n        call(\"PATCH\", f\"/webhooks/{E['APP_ID']}/{itok}/messages/@original\", {\"content\": text[:1990]})\n    if err:\n        raise RuntimeError(text)\n    return o\n"
         }
       }
     },
@@ -183,19 +189,27 @@
         ],
         "Policies": [
           {
-            "PolicyName": "invoke-janitor",
+            "PolicyName": "invoke-workers",
             "PolicyDocument": {
               "Version": "2012-10-17",
               "Statement": [
                 {
                   "Effect": "Allow",
                   "Action": "lambda:InvokeFunction",
-                  "Resource": {
-                    "Fn::GetAtt": [
-                      "Fn",
-                      "Arn"
-                    ]
-                  }
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": [
+                        "Fn",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "RulesFn",
+                        "Arn"
+                      ]
+                    }
+                  ]
                 }
               ]
             }
@@ -245,11 +259,14 @@
             },
             "JANITOR": {
               "Ref": "Fn"
+            },
+            "RULES": {
+              "Ref": "RulesFn"
             }
           }
         },
         "Code": {
-          "ZipFile": "const c=require('crypto');\nconst {LambdaClient,InvokeCommand}=require('@aws-sdk/client-lambda');\nconst lam=new LambdaClient({});\nconst E=process.env;\nconst PK=c.createPublicKey({key:Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),Buffer.from(E.PUBLIC_KEY,'hex')]),format:'der',type:'spki'});\nconst ok=o=>({statusCode:200,headers:{'content-type':'application/json'},body:JSON.stringify(o)});\nconst say=t=>ok({type:4,data:{content:t,flags:64}});\nexports.handler=async ev=>{\n  const h=ev.headers||{};\n  const body=ev.isBase64Encoded?Buffer.from(ev.body||'','base64').toString():(ev.body||'');\n  let v=false;\n  try{v=c.verify(null,Buffer.from(h['x-signature-timestamp']+body),PK,Buffer.from(h['x-signature-ed25519'],'hex'));}catch(e){}\n  if(!v)return{statusCode:401,body:'invalid request signature'};\n  const i=JSON.parse(body);\n  if(i.type===1)return ok({type:1});\n  if(i.type!==2||i.data.name!=='clear-archive')return say('Unknown command.');\n  if(i.guild_id!==E.GUILD_ID)return say('Not available in this server.');\n  if(!(BigInt(i.member?.permissions||'0')&16n))return say('You need Manage Channels to use this.');\n  const mode=(i.data.options||[]).find(o=>o.name==='mode')?.value||'delete';\n  await lam.send(new InvokeCommand({FunctionName:E.JANITOR,InvocationType:'Event',\n    Payload:JSON.stringify({dry_run:mode!=='delete',interaction_token:i.token,user:i.member?.user?.username})}));\n  return ok({type:5,data:{flags:64}});\n};\n"
+          "ZipFile": "const c=require('crypto');\nconst {LambdaClient,InvokeCommand}=require('@aws-sdk/client-lambda');\nconst lam=new LambdaClient({});\nconst E=process.env;\nconst PK=c.createPublicKey({key:Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),Buffer.from(E.PUBLIC_KEY,'hex')]),format:'der',type:'spki'});\nconst ok=o=>({statusCode:200,headers:{'content-type':'application/json'},body:JSON.stringify(o)});\nconst say=t=>ok({type:4,data:{content:t,flags:64}});\n// perm: Discord permission bit the caller needs (16 = Manage Channels, 0 = anyone)\n// flags: 64 = only the caller sees the reply, 4096 = public but silent (no notifications)\nconst CMDS={\n  'clear-archive':{fn:E.JANITOR,perm:16n,flags:64,args:o=>({dry_run:(o.mode||'delete')!=='delete'})},\n  'rules':{fn:E.RULES,perm:0n,flags:4096,args:o=>({topic:o.topic,search:o.search})}\n};\nexports.handler=async ev=>{\n  const h=ev.headers||{};\n  const body=ev.isBase64Encoded?Buffer.from(ev.body||'','base64').toString():(ev.body||'');\n  let v=false;\n  try{v=c.verify(null,Buffer.from(h['x-signature-timestamp']+body),PK,Buffer.from(h['x-signature-ed25519'],'hex'));}catch(e){}\n  if(!v)return{statusCode:401,body:'invalid request signature'};\n  const i=JSON.parse(body);\n  if(i.type===1)return ok({type:1});\n  const cmd=i.type===2&&CMDS[i.data.name];\n  if(!cmd)return say('Unknown command.');\n  if(i.guild_id!==E.GUILD_ID)return say('Not available in this server.');\n  if(cmd.perm&&!(BigInt(i.member?.permissions||'0')&cmd.perm))return say('You need Manage Channels to use this.');\n  const o=Object.fromEntries((i.data.options||[]).map(x=>[x.name,x.value]));\n  await lam.send(new InvokeCommand({FunctionName:cmd.fn,InvocationType:'Event',\n    Payload:JSON.stringify({...cmd.args(o),interaction_token:i.token,user:i.member?.user?.username})}));\n  return ok({type:5,data:{flags:cmd.flags}});\n};\n"
         }
       }
     },
@@ -287,6 +304,122 @@
         "InvokedViaFunctionUrl": true
       }
     },
+    "RulesRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "nc2-rules-role",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+        ],
+        "Tags": [
+          {
+            "Key": "project",
+            "Value": "nc2-league-ops"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "read-bot-token",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "ssm:GetParameter",
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${BotTokenParam}"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "kms:Decrypt",
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "kms:ViaService": {
+                        "Fn::Sub": "ssm.${AWS::Region}.amazonaws.com"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "RulesLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": "/aws/lambda/nc2-rules",
+        "RetentionInDays": 14
+      }
+    },
+    "RulesFn": {
+      "Type": "AWS::Lambda::Function",
+      "DependsOn": "RulesLogs",
+      "Properties": {
+        "FunctionName": "nc2-rules",
+        "Runtime": "python3.13",
+        "Handler": "index.handler",
+        "Role": {
+          "Fn::GetAtt": [
+            "RulesRole",
+            "Arn"
+          ]
+        },
+        "Timeout": 15,
+        "MemorySize": 128,
+        "Architectures": [
+          "arm64"
+        ],
+        "Tags": [
+          {
+            "Key": "project",
+            "Value": "nc2-league-ops"
+          }
+        ],
+        "Description": "Answers /rules by topic or keyword from the #league-rules message",
+        "Environment": {
+          "Variables": {
+            "TOKEN_PARAM": {
+              "Ref": "BotTokenParam"
+            },
+            "APP_ID": {
+              "Ref": "AppId"
+            },
+            "RULES_CHANNEL_ID": {
+              "Ref": "RulesChannelId"
+            }
+          }
+        },
+        "Code": {
+          "ZipFile": "# /rules worker (see README)\nimport json, os, re, time, urllib.request, urllib.error\nAPI = \"https://discord.com/api/v10\"\nE = os.environ\nLIMIT = 1990\n_tok = None\n\ndef tok():\n    global _tok\n    if _tok is None:\n        import boto3\n        _tok = boto3.client(\"ssm\").get_parameter(Name=E[\"TOKEN_PARAM\"], WithDecryption=True)[\"Parameter\"][\"Value\"]\n    return _tok\n\ndef call(m, p, body=None):\n    req = urllib.request.Request(API + p, method=m, data=None if body is None else json.dumps(body).encode(),\n                                 headers={\"Authorization\": \"Bot \" + tok(), \"Content-Type\": \"application/json\",\n                                          \"User-Agent\": \"DiscordBot (nc2-rules, 1)\"})\n    for _ in range(3):\n        try:\n            with urllib.request.urlopen(req, timeout=10) as r:\n                b = r.read()\n                return json.loads(b) if b else None\n        except urllib.error.HTTPError as e:\n            if e.code != 429:\n                raise RuntimeError(f\"{m} {p} -> HTTP {e.code}: {e.read()[:200]!r}\")\n            time.sleep(2)\n    raise RuntimeError(f\"{m} {p} rate limited\")\n\ndef heading(line):\n    t = re.sub(r\"[^A-Za-z0-9 &/']\", \"\", line).strip()\n    letters = [c for c in t if c.isalpha()]\n    if not letters or len(t) > 40 or sum(c.isupper() for c in letters) < 0.8 * len(letters):\n        return None\n    return \" \".join(w.capitalize() for w in t.split())\n\ndef sections(text):\n    # headless chunks (e.g. Penalty) join the previous section\n    out = []\n    for i, chunk in enumerate(c.strip() for c in re.split(r\"(?m)^\\s*-{3,}\\s*$\", text)):\n        if not chunk:\n            continue\n        first, _, rest = chunk.partition(\"\\n\")\n        h = heading(first)\n        if i == 0:\n            out.append((\"General\", rest.strip() if h else chunk))\n        elif h:\n            out.append((h, rest.strip()))\n        elif out:\n            out[-1] = (out[-1][0], out[-1][1] + \"\\n\\n\" + chunk)\n    return out\n\ndef fit(text, chan):\n    if len(text) <= LIMIT:\n        return text\n    more = f\"\\n... full rules in <#{chan}>\"\n    return text[:LIMIT - len(more)].rsplit(\"\\n\", 1)[0] + more\n\ndef answer(text, topic=None, search=None, chan=\"0\"):\n    secs = sections(text)\n    if search:\n        words = search.lower().split()\n        hits = {}\n        for name, body in secs:\n            for line in body.splitlines():\n                if line.strip() and all(w in line.lower() for w in words):\n                    hits.setdefault(name, []).append(line.strip())\n        if not hits:\n            return f\"No rule mentions **{search}**.\"\n        parts = [f\"**{n}**\\n\" + \"\\n\".join(ls) for n, ls in hits.items()]\n        return fit(f\"\\U0001F4DD **Rules matching \\\"{search}\\\"**\\n\\n\" + \"\\n\\n\".join(parts), chan)\n    if topic:\n        for name, body in secs:\n            if topic.lower() in name.lower():\n                return fit(f\"\\U0001F4DD **League Rules: {name}**\\n{body}\", chan)\n        return f\"No **{topic}** section in <#{chan}>.\"\n    return f\"\\U0001F4DD Rules: <#{chan}>. Sections: \" + \", \".join(n for n, _ in secs) + \". Use `topic:` or `search:`.\"\n\ndef rules_text(chan):\n    msgs = call(\"GET\", f\"/channels/{chan}/messages?limit=50\") or []\n    best = max((m.get(\"content\") or \"\" for m in msgs), key=len, default=\"\")\n    if len(best) < 200:\n        raise RuntimeError(\"Can't read rules: check Message Content Intent + Read Message History\")\n    return best\n\ndef handler(ev, ctx):\n    ev, chan = ev or {}, E[\"RULES_CHANNEL_ID\"]\n    itok, err = ev.get(\"interaction_token\"), None\n    try:\n        text = answer(rules_text(chan), ev.get(\"topic\"), ev.get(\"search\"), chan)\n    except Exception as e:\n        err = e\n        text = \"Couldn't read the rules right now; a commish was alerted.\"\n    print(json.dumps({\"user\": ev.get(\"user\"), \"topic\": ev.get(\"topic\"), \"search\": ev.get(\"search\"),\n                      \"error\": str(err) if err else None}))\n    if itok:\n        call(\"PATCH\", f\"/webhooks/{E['APP_ID']}/{itok}/messages/@original\",\n             {\"content\": text, \"allowed_mentions\": {\"parse\": []}})\n    if err:\n        raise err\n    return {\"text\": text}\n"
+        }
+      }
+    },
+    "RulesAsync": {
+      "Type": "AWS::Lambda::EventInvokeConfig",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "RulesFn"
+        },
+        "Qualifier": "$LATEST",
+        "MaximumRetryAttempts": 0
+      }
+    },
     "AlertTopic": {
       "Type": "AWS::SNS::Topic",
       "Properties": {
@@ -320,6 +453,39 @@
             "Name": "FunctionName",
             "Value": {
               "Ref": "Fn"
+            }
+          }
+        ],
+        "Statistic": "Sum",
+        "Period": 300,
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ]
+      }
+    },
+    "RulesErrorAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": "nc2-rules-errors",
+        "AlarmDescription": "/rules couldn't read #league-rules (Message Content Intent or channel permissions) or Discord failed. Check /aws/lambda/nc2-rules logs.",
+        "Namespace": "AWS/Lambda",
+        "MetricName": "Errors",
+        "Dimensions": [
+          {
+            "Name": "FunctionName",
+            "Value": {
+              "Ref": "RulesFn"
             }
           }
         ],
@@ -630,7 +796,7 @@
             "Value": "nc2-league-ops"
           }
         ],
-        "Description": "Hourly check that Discord can still deliver /clear-archive to this stack",
+        "Description": "Hourly check that Discord can still deliver /clear-archive and /rules to this stack",
         "Environment": {
           "Variables": {
             "TOKEN_PARAM": {
@@ -657,7 +823,7 @@
           }
         },
         "Code": {
-          "ZipFile": "\"\"\"Hourly config canary: catches the failures where Discord never reaches us.\n\nChecks, using the bot token, that Discord would still deliver /clear-archive:\nendpoint URL and public key match this stack, the command is registered,\nand exactly one archive category is visible. Raises on any problem so the\nLambda Errors metric (and the nc2-canary-failed alarm) sees it.\n\"\"\"\nimport json, os, urllib.request, boto3\nAPI = \"https://discord.com/api/v10\"\nE = os.environ\n_tok = None\n\n\ndef tok():\n    global _tok\n    if _tok is None:\n        _tok = boto3.client(\"ssm\").get_parameter(Name=E[\"TOKEN_PARAM\"], WithDecryption=True)[\"Parameter\"][\"Value\"]\n    return _tok\n\n\ndef get(p):\n    req = urllib.request.Request(API + p, headers={\n        \"Authorization\": \"Bot \" + tok(), \"User-Agent\": \"DiscordBot (nc2-canary, 1.0)\"})\n    with urllib.request.urlopen(req, timeout=10) as r:\n        return json.loads(r.read())\n\n\ndef handler(ev, ctx):\n    g, problems = E[\"GUILD_ID\"], []\n    app = get(\"/applications/@me\")\n    url = (app.get(\"interactions_endpoint_url\") or \"\").rstrip(\"/\")\n    if url != E[\"ENDPOINT_URL\"].rstrip(\"/\"):\n        problems.append(f\"Interactions Endpoint URL is '{url or 'unset'}', expected the stack's InteractionsUrl\")\n    if app.get(\"verify_key\") != E[\"PUBLIC_KEY\"]:\n        problems.append(\"Discord public key no longer matches PublicKey; every request will get a 401\")\n    cmds = [c[\"name\"] for c in get(f\"/applications/{E['APP_ID']}/guilds/{g}/commands\")]\n    if \"clear-archive\" not in cmds:\n        problems.append(f\"/clear-archive is not registered in the server (found {cmds})\")\n    cn = E.get(\"ARCHIVE_CATEGORY\", \"Game Archive\").lower()\n    cats = [c for c in get(f\"/guilds/{g}/channels\") if c[\"type\"] == 4 and c[\"name\"].strip().lower() == cn]\n    if len(cats) != 1:\n        problems.append(f\"Expected 1 '{cn}' category visible to the bot, found {len(cats)}\")\n    print(json.dumps({\"ok\": not problems, \"problems\": problems}))\n    if problems:\n        raise RuntimeError(\"; \".join(problems))\n    return {\"ok\": True}\n"
+          "ZipFile": "\"\"\"Hourly config canary: catches the failures where Discord never reaches us.\n\nChecks, using the bot token, that Discord would still deliver /clear-archive:\nendpoint URL and public key match this stack, the command is registered,\nand exactly one archive category is visible. Raises on any problem so the\nLambda Errors metric (and the nc2-canary-failed alarm) sees it.\n\"\"\"\nimport json, os, urllib.request, boto3\nAPI = \"https://discord.com/api/v10\"\nE = os.environ\n_tok = None\n\n\ndef tok():\n    global _tok\n    if _tok is None:\n        _tok = boto3.client(\"ssm\").get_parameter(Name=E[\"TOKEN_PARAM\"], WithDecryption=True)[\"Parameter\"][\"Value\"]\n    return _tok\n\n\ndef get(p):\n    req = urllib.request.Request(API + p, headers={\n        \"Authorization\": \"Bot \" + tok(), \"User-Agent\": \"DiscordBot (nc2-canary, 1.0)\"})\n    with urllib.request.urlopen(req, timeout=10) as r:\n        return json.loads(r.read())\n\n\ndef handler(ev, ctx):\n    g, problems = E[\"GUILD_ID\"], []\n    app = get(\"/applications/@me\")\n    url = (app.get(\"interactions_endpoint_url\") or \"\").rstrip(\"/\")\n    if url != E[\"ENDPOINT_URL\"].rstrip(\"/\"):\n        problems.append(f\"Interactions Endpoint URL is '{url or 'unset'}', expected the stack's InteractionsUrl\")\n    if app.get(\"verify_key\") != E[\"PUBLIC_KEY\"]:\n        problems.append(\"Discord public key no longer matches PublicKey; every request will get a 401\")\n    cmds = [c[\"name\"] for c in get(f\"/applications/{E['APP_ID']}/guilds/{g}/commands\")]\n    for want in (\"clear-archive\", \"rules\"):\n        if want not in cmds:\n            problems.append(f\"/{want} is not registered in the server (found {cmds})\")\n    cn = E.get(\"ARCHIVE_CATEGORY\", \"Game Archive\").lower()\n    cats = [c for c in get(f\"/guilds/{g}/channels\") if c[\"type\"] == 4 and c[\"name\"].strip().lower() == cn]\n    if len(cats) != 1:\n        problems.append(f\"Expected 1 '{cn}' category visible to the bot, found {len(cats)}\")\n    print(json.dumps({\"ok\": not problems, \"problems\": problems}))\n    if problems:\n        raise RuntimeError(\"; \".join(problems))\n    return {\"ok\": True}\n"
         }
       }
     },

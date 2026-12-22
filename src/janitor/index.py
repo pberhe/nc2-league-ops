@@ -29,10 +29,7 @@ def call(m, p, body=None):
     raise RuntimeError(f"{m} {p} rate limited")
 
 
-CMD = [{"name": "clear-archive", "description": "Delete last week's game channels from Game Archive (run before importing)",
-        "default_member_permissions": "16",
-        "options": [{"type": 3, "name": "mode", "description": "Delete (default) removes the channels; Preview only lists them",
-                     "choices": [{"name": "Delete", "value": "delete"}, {"name": "Preview", "value": "preview"}]}]}]
+CMD = json.loads(E["COMMANDS"])  # every slash command, from src/commands.json
 
 
 def cleanup(dry):

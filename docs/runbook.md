@@ -68,6 +68,19 @@ The canary hasn't run in 2 hours, so nothing is watching the Discord wiring. Che
 If the bot is down, use Neon's command:
 `/channels delete-games category:Game Archive delete_category:False`
 
+## `/rules`
+
+`/rules` reads the longest of the last 50 messages in #league-rules and splits it on `---` lines. A section needs an ALL-CAPS heading line (like `TRADING`). A chunk without one, like the Penalty note, is attached to the section before it.
+
+### `nc2-rules-errors`
+| Message | Likely cause | Fix |
+|---|---|---|
+| `Can't read rules: check Message Content Intent + Read Message History` | Message Content Intent is off, or the bot can't read #league-rules | Developer Portal → Bot → Message Content Intent on; give the NC2 Janitor role View Channel + Read Message History in #league-rules |
+| `HTTP 403` on `/channels/.../messages` | Same as above (channel permission) | Same as above |
+| `HTTP 404` | #league-rules was deleted or re-created | Update the `RulesChannelId` parameter default in `scripts/build_template.py` and push |
+
+If a topic says "No … section", the heading in the rules message was renamed. Keep the ALL-CAPS headings, or update the topic choices in `src/commands.json`.
+
 ## Deploys and rollback
 
 - Every push to `main` deploys automatically after validation passes. Watch it under **Actions** in GitHub.

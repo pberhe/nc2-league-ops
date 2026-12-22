@@ -19,6 +19,8 @@ def src(path):
 
 
 TAGS = [{"Key": "project", "Value": "nc2-league-ops"}]
+# Every slash command, registered in one bulk overwrite by the janitor's "register" action
+COMMANDS = json.dumps(json.loads((ROOT / "src" / "commands.json").read_text()), separators=(",", ":"))
 SUB = lambda s: {"Fn::Sub": s}
 REF = lambda r: {"Ref": r}
 
@@ -69,7 +71,7 @@ BASIC_EXEC = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 
 template = {
     "AWSTemplateFormatVersion": "2010-09-09",
-    "Description": "NC2 League Ops: Discord /clear-archive slash command that clears the Game Archive category",
+    "Description": "NC2 League Ops: Discord slash commands /clear-archive and /rules for the NO CORRUPTION 2 league",
     "Parameters": {
         "GuildId": {"Type": "String", "Description": "Discord server (guild) ID"},
         "AppId": {"Type": "String", "Description": "Discord application ID"},
@@ -79,6 +81,8 @@ template = {
         "ArchiveCategory": {"Type": "String", "Default": "Game Archive"},
         "MaxDeletes": {"Type": "Number", "Default": 40, "Description": "Safety stop for a single cleanup"},
         "AlertEmail": {"Type": "String", "Description": "Where failure alerts are emailed"},
+        "RulesChannelId": {"Type": "String", "Default": "1544119045790502922",
+                           "Description": "Discord channel that holds the league rules message"},
     },
     "Resources": {
         # ---------- Janitor: does the actual channel cleanup ----------
@@ -94,7 +98,8 @@ template = {
             "Description": "Deletes channels in the Game Archive category (dry_run by default)",
             "Environment": {"Variables": {
                 "TOKEN_PARAM": REF("BotTokenParam"), "GUILD_ID": REF("GuildId"), "APP_ID": REF("AppId"),
-                "ARCHIVE_CATEGORY": REF("ArchiveCategory"), "MAX_DELETES": REF("MaxDeletes")}},
+                "ARCHIVE_CATEGORY": REF("ArchiveCategory"), "MAX_DELETES": REF("MaxDeletes"),
+                "COMMANDS": COMMANDS}},
             "Code": {"ZipFile": src("src/janitor/index.py")}}},
         "FnAsync": {"Type": "AWS::Lambda::EventInvokeConfig", "Properties": {
             "FunctionName": REF("Fn"), "Qualifier": "$LATEST", "MaximumRetryAttempts": 0}},
@@ -103,8 +108,9 @@ template = {
         "IxRole": {"Type": "AWS::IAM::Role", "Properties": {
             "RoleName": "nc2-interactions-role", "AssumeRolePolicyDocument": LAMBDA_TRUST,
             "ManagedPolicyArns": [BASIC_EXEC], "Tags": TAGS,
-            "Policies": [{"PolicyName": "invoke-janitor", "PolicyDocument": {"Version": "2012-10-17", "Statement": [
-                {"Effect": "Allow", "Action": "lambda:InvokeFunction", "Resource": {"Fn::GetAtt": ["Fn", "Arn"]}}]}}]}},
+            "Policies": [{"PolicyName": "invoke-workers", "PolicyDocument": {"Version": "2012-10-17", "Statement": [
+                {"Effect": "Allow", "Action": "lambda:InvokeFunction",
+                 "Resource": [{"Fn::GetAtt": ["Fn", "Arn"]}, {"Fn::GetAtt": ["RulesFn", "Arn"]}]}]}}]}},
         "IxLogs": log_group("nc2-interactions"),
         "Ix": {"Type": "AWS::Lambda::Function", "DependsOn": "IxLogs", "Properties": {
             "FunctionName": "nc2-interactions", "Runtime": "nodejs22.x", "Handler": "index.handler",
@@ -112,7 +118,7 @@ template = {
             "Architectures": ["arm64"], "Tags": TAGS,
             "Description": "Discord interactions endpoint for NC2 slash commands",
             "Environment": {"Variables": {"PUBLIC_KEY": REF("PublicKey"), "GUILD_ID": REF("GuildId"),
-                                          "JANITOR": REF("Fn")}},
+                                          "JANITOR": REF("Fn"), "RULES": REF("RulesFn")}},
             "Code": {"ZipFile": src("src/interactions/index.js")}}},
         "IxUrl": {"Type": "AWS::Lambda::Url", "Properties": {
             "TargetFunctionArn": {"Fn::GetAtt": ["Ix", "Arn"]}, "AuthType": "NONE"}},
@@ -123,6 +129,23 @@ template = {
             "FunctionName": REF("Ix"), "Action": "lambda:InvokeFunction", "Principal": "*",
             "InvokedViaFunctionUrl": True}},
 
+        # ---------- Rules: /rules reads #league-rules (read-only, no Manage Channels) ----------
+        "RulesRole": {"Type": "AWS::IAM::Role", "Properties": {
+            "RoleName": "nc2-rules-role", "AssumeRolePolicyDocument": LAMBDA_TRUST,
+            "ManagedPolicyArns": [BASIC_EXEC], "Tags": TAGS, "Policies": [token_policy()]}},
+        "RulesLogs": log_group("nc2-rules"),
+        "RulesFn": {"Type": "AWS::Lambda::Function", "DependsOn": "RulesLogs", "Properties": {
+            "FunctionName": "nc2-rules", "Runtime": "python3.13", "Handler": "index.handler",
+            "Role": {"Fn::GetAtt": ["RulesRole", "Arn"]}, "Timeout": 15, "MemorySize": 128,
+            "Architectures": ["arm64"], "Tags": TAGS,
+            "Description": "Answers /rules by topic or keyword from the #league-rules message",
+            "Environment": {"Variables": {
+                "TOKEN_PARAM": REF("BotTokenParam"), "APP_ID": REF("AppId"),
+                "RULES_CHANNEL_ID": REF("RulesChannelId")}},
+            "Code": {"ZipFile": src("src/rules/index.py")}}},
+        "RulesAsync": {"Type": "AWS::Lambda::EventInvokeConfig", "Properties": {
+            "FunctionName": REF("RulesFn"), "Qualifier": "$LATEST", "MaximumRetryAttempts": 0}},
+
         # ---------- Alerting ----------
         "AlertTopic": {"Type": "AWS::SNS::Topic", "Properties": {
             "TopicName": "nc2-alerts", "DisplayName": "NC2 Alerts", "Tags": TAGS,
@@ -131,6 +154,10 @@ template = {
             "Fn", "nc2-archive-janitor-errors",
             "Archive Janitor failed (Discord error, safety stop, or failed deletes). "
             "Check /aws/lambda/nc2-archive-janitor logs."),
+        "RulesErrorAlarm": errors_alarm(
+            "RulesFn", "nc2-rules-errors",
+            "/rules couldn't read #league-rules (Message Content Intent or channel permissions) or Discord failed. "
+            "Check /aws/lambda/nc2-rules logs."),
         "InteractionsErrorAlarm": errors_alarm(
             "Ix", "nc2-interactions-errors",
             "Slash command endpoint crashed. Check /aws/lambda/nc2-interactions logs."),
@@ -173,7 +200,7 @@ template = {
             "FunctionName": "nc2-canary", "Runtime": "python3.13", "Handler": "index.handler",
             "Role": {"Fn::GetAtt": ["CanaryRole", "Arn"]}, "Timeout": 30, "MemorySize": 128,
             "Architectures": ["arm64"], "Tags": TAGS,
-            "Description": "Hourly check that Discord can still deliver /clear-archive to this stack",
+            "Description": "Hourly check that Discord can still deliver /clear-archive and /rules to this stack",
             "Environment": {"Variables": {
                 "TOKEN_PARAM": REF("BotTokenParam"), "GUILD_ID": REF("GuildId"), "APP_ID": REF("AppId"),
                 "PUBLIC_KEY": REF("PublicKey"), "ARCHIVE_CATEGORY": REF("ArchiveCategory"),

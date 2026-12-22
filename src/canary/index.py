@@ -34,8 +34,9 @@ def handler(ev, ctx):
     if app.get("verify_key") != E["PUBLIC_KEY"]:
         problems.append("Discord public key no longer matches PublicKey; every request will get a 401")
     cmds = [c["name"] for c in get(f"/applications/{E['APP_ID']}/guilds/{g}/commands")]
-    if "clear-archive" not in cmds:
-        problems.append(f"/clear-archive is not registered in the server (found {cmds})")
+    for want in ("clear-archive", "rules"):
+        if want not in cmds:
+            problems.append(f"/{want} is not registered in the server (found {cmds})")
     cn = E.get("ARCHIVE_CATEGORY", "Game Archive").lower()
     cats = [c for c in get(f"/guilds/{g}/channels") if c["type"] == 4 and c["name"].strip().lower() == cn]
     if len(cats) != 1:
