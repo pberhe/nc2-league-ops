@@ -136,7 +136,7 @@ template = {
         "RulesLogs": log_group("nc2-rules"),
         "RulesFn": {"Type": "AWS::Lambda::Function", "DependsOn": "RulesLogs", "Properties": {
             "FunctionName": "nc2-rules", "Runtime": "python3.13", "Layers": [REF("DiscordLayer")], "Handler": "index.handler",
-            "Role": {"Fn::GetAtt": ["RulesRole", "Arn"]}, "Timeout": 15, "MemorySize": 128,
+            "Role": {"Fn::GetAtt": ["RulesRole", "Arn"]}, "Timeout": 30, "MemorySize": 128,
             "Architectures": ["arm64"], "Tags": TAGS,
             "Description": "Answers /rules by topic or keyword from the #league-rules message",
             "Environment": {"Variables": {

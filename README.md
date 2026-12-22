@@ -121,6 +121,7 @@ docs/slo.md                 # SLOs, error budget policy, what each alarm covers
 scripts/build_template.py   # builds the CloudFormation template; code paths point at src/ folders
 src/layer/python/nc2discord.py  # shared bot-token + Discord/HTTP helper, deployed as the nc2-discord Lambda layer
 tests/test_janitor.py       # cleanup only touches Game Archive; safety stops
+tests/interactions.test.js  # endpoint: Discord signature, Manage Channels gate, server check (node --test, no deps)
 scripts/deploy.sh           # build + deploy + register the slash command
 infra/template.json         # generated CloudFormation template (committed so it can be reviewed)
 docs/runbook.md             # advance-day procedure and alert response

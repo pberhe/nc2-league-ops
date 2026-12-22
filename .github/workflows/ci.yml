@@ -22,6 +22,8 @@ jobs:
           python -c "import json; json.load(open('src/commands.json'))"
       - name: Unit tests
         run: python -m unittest discover -s tests -v
+      - name: Endpoint tests (signature, permissions)
+        run: NODE_PATH=tests/stubs/node_modules node --test tests/interactions.test.js
       - name: Template is in sync with src/
         run: |
           python scripts/build_template.py
