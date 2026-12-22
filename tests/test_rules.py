@@ -1,6 +1,9 @@
-import importlib.util, pathlib, unittest
+import importlib.util, os, pathlib, unittest
 
-spec = importlib.util.spec_from_file_location("rules", pathlib.Path(__file__).parent.parent / "src/rules/index.py")
+ROOT = pathlib.Path(__file__).parent.parent
+os.environ["RULES_CONFIG"] = (ROOT / "src/rules_config.json").read_text()
+
+spec = importlib.util.spec_from_file_location("rules", ROOT / "src/rules/index.py")
 rules = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rules)
 
@@ -60,32 +63,43 @@ class SectionTests(unittest.TestCase):
 
 
 class AnswerTests(unittest.TestCase):
-    def test_topic(self):
-        out = rules.answer(SAMPLE, topic="scheduling", chan="1")
+    def test_section_name_shows_whole_section(self):
+        out = rules.answer(SAMPLE, "Scheduling", chan="1")
         self.assertTrue(out.startswith("\U0001F4DD **League Rules: Scheduling**"))
         self.assertIn("12 Hour Rule", out)
         self.assertNotIn("No CPU trades", out)
 
-    def test_topic_4th_and_general(self):
-        self.assertIn("Must punt", rules.answer(SAMPLE, topic="4th"))
-        self.assertIn("All-Madden", rules.answer(SAMPLE, topic="general"))
+    def test_section_prefix_and_aliases(self):
+        self.assertIn("Must punt", rules.answer(SAMPLE, "4th down"))
+        self.assertIn("League Rules: Position Changes", rules.answer(SAMPLE, "position"))
+        self.assertIn("League Rules: Trading", rules.answer(SAMPLE, "trades"))
+        self.assertIn("League Rules: Scheduling", rules.answer(SAMPLE, "fw"))
+        self.assertIn("All-Madden", rules.answer(SAMPLE, "general"))
 
-    def test_search_all_words_case_insensitive(self):
-        out = rules.answer(SAMPLE, search="fw NOTICE")
+    def test_search_all_words(self):
+        out = rules.answer(SAMPLE, "fw NOTICE")
         self.assertIn("Agreed Time Rule", out)
         self.assertNotIn("12 Hour Rule", out)
 
-    def test_search_no_match(self):
-        self.assertIn("No rule mentions", rules.answer(SAMPLE, search="kickoff"))
+    def test_question_ignores_filler_words(self):
+        out = rules.answer(SAMPLE, "can I move a CB to S?")
+        self.assertIn("CB \u2194 S", out)
 
-    def test_no_args_lists_sections(self):
-        out = rules.answer(SAMPLE, chan="99")
+    def test_falls_back_to_best_partial_match(self):
+        out = rules.answer(SAMPLE, "punt kickoff")
+        self.assertIn("Must punt", out)
+
+    def test_no_match(self):
+        self.assertIn("No rule mentions", rules.answer(SAMPLE, "kickoff"))
+
+    def test_empty_lists_sections(self):
+        out = rules.answer(SAMPLE, "", chan="99")
         self.assertIn("<#99>", out)
         self.assertIn("Trading", out)
 
     def test_long_output_is_trimmed_under_discord_limit(self):
         big = SAMPLE + "\n---\n\nGAMEPLAY RULES\n" + "\n".join(f"Rule line {i} about the clock" for i in range(400))
-        out = rules.answer(big, topic="gameplay", chan="7")
+        out = rules.answer(big, "gameplay", chan="7")
         self.assertLessEqual(len(out), rules.LIMIT)
         self.assertTrue(out.endswith("full rules in <#7>"))
 

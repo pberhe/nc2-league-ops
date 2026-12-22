@@ -79,7 +79,7 @@ If the bot is down, use Neon's command:
 | `HTTP 403` on `/channels/.../messages` | Same as above (channel permission) | Same as above |
 | `HTTP 404` | #league-rules was deleted or re-created | Update the `RulesChannelId` parameter default in `scripts/build_template.py` and push |
 
-If a topic says "No … section", the heading in the rules message was renamed. Keep the ALL-CAPS headings, or update the topic choices in `src/commands.json`.
+Section lookups match the ALL-CAPS headings in the rules message. If a heading is renamed, update the aliases in `src/rules_config.json` and the autocomplete list (`SECTIONS`) in `src/interactions/index.js`. Add more aliases or filler words in `src/rules_config.json` if members search with words the rules don't use.
 
 ## Deploys and rollback
 

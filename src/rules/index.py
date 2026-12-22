@@ -3,6 +3,7 @@ import json, os, re, time, urllib.request, urllib.error
 API = "https://discord.com/api/v10"
 E = os.environ
 LIMIT = 1990
+CFG = json.loads(E["RULES_CONFIG"])  # src/rules_config.json
 _tok = None
 
 def tok():
@@ -23,7 +24,7 @@ def call(m, p, body=None):
                 return json.loads(b) if b else None
         except urllib.error.HTTPError as e:
             if e.code != 429:
-                raise RuntimeError(f"{m} {p} -> HTTP {e.code}: {e.read()[:200]!r}")
+                raise RuntimeError(f"{m} {p} -> HTTP {e.code}")
             time.sleep(2)
     raise RuntimeError(f"{m} {p} rate limited")
 
@@ -35,7 +36,7 @@ def heading(line):
     return " ".join(w.capitalize() for w in t.split())
 
 def sections(text):
-    # headless chunks (e.g. Penalty) join the previous section
+    # headless chunks join the previous section
     out = []
     for i, chunk in enumerate(c.strip() for c in re.split(r"(?m)^\s*-{3,}\s*$", text)):
         if not chunk:
@@ -56,25 +57,25 @@ def fit(text, chan):
     more = f"\n... full rules in <#{chan}>"
     return text[:LIMIT - len(more)].rsplit("\n", 1)[0] + more
 
-def answer(text, topic=None, search=None, chan="0"):
-    secs = sections(text)
-    if search:
-        words = search.lower().split()
-        hits = {}
-        for name, body in secs:
-            for line in body.splitlines():
-                if line.strip() and all(w in line.lower() for w in words):
-                    hits.setdefault(name, []).append(line.strip())
-        if not hits:
-            return f"No rule mentions **{search}**."
-        parts = [f"**{n}**\n" + "\n".join(ls) for n, ls in hits.items()]
-        return fit(f"\U0001F4DD **Rules matching \"{search}\"**\n\n" + "\n\n".join(parts), chan)
-    if topic:
-        for name, body in secs:
-            if topic.lower() in name.lower():
-                return fit(f"\U0001F4DD **League Rules: {name}**\n{body}", chan)
-        return f"No **{topic}** section in <#{chan}>."
-    return f"\U0001F4DD Rules: <#{chan}>. Sections: " + ", ".join(n for n, _ in secs) + ". Use `topic:` or `search:`."
+def answer(text, q=None, chan="0"):
+    secs, q = sections(text), (q or "").strip().lower()
+    if not q:
+        return f"📝 Rules: <#{chan}>. Sections: " + ", ".join(n for n, _ in secs) + "."
+    k = CFG["aliases"].get(q, q)
+    for name, body in secs:
+        if k == name.lower() or (len(k) > 2 and name.lower().startswith(k)):
+            return fit(f"📝 **League Rules: {name}**\n{body}", chan)
+    words = [w for w in re.findall(r"[a-z0-9]+", q) if w not in CFG["stop"]] or q.split()
+    hits = [(sum(w in ln.lower() for w in words), n, ln.strip()) for n, b in secs for ln in b.splitlines()]
+    best = max((h[0] for h in hits), default=0)
+    if not best:
+        return f"No rule mentions **{q}**."
+    groups = {}
+    for score, name, line in hits:
+        if score == best and line:
+            groups.setdefault(name, []).append(line)
+    body = "\n\n".join(f"**{n}**\n" + "\n".join(ls) for n, ls in groups.items())
+    return fit(f"📝 **Rules matching \"{q}\"**\n\n{body}", chan)
 
 def rules_text(chan):
     msgs = call("GET", f"/channels/{chan}/messages?limit=50") or []
@@ -87,12 +88,11 @@ def handler(ev, ctx):
     ev, chan = ev or {}, E["RULES_CHANNEL_ID"]
     itok, err = ev.get("interaction_token"), None
     try:
-        text = answer(rules_text(chan), ev.get("topic"), ev.get("search"), chan)
+        text = answer(rules_text(chan), ev.get("query"), chan)
     except Exception as e:
         err = e
         text = "Couldn't read the rules right now; a commish was alerted."
-    print(json.dumps({"user": ev.get("user"), "topic": ev.get("topic"), "search": ev.get("search"),
-                      "error": str(err) if err else None}))
+    print(json.dumps({"user": ev.get("user"), "query": ev.get("query"), "error": str(err) if err else None}))
     if itok:
         call("PATCH", f"/webhooks/{E['APP_ID']}/{itok}/messages/@original",
              {"content": text, "allowed_mentions": {"parse": []}})

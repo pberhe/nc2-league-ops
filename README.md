@@ -34,8 +34,9 @@ flowchart LR
 |---|---|
 | `/clear-archive` | Deletes every channel in Game Archive and reports what it removed. |
 | `/clear-archive mode: Preview` | Lists the channels in Game Archive. Deletes nothing. |
-| `/rules topic: Scheduling` | Posts that section of the league rules (General, Trading, Scheduling, Position changes, Streaming, Gameplay, 4th down). |
-| `/rules search: hurry up` | Posts every rule line containing those words, grouped by section. |
+| `/rules scheduling` | A section name (or a start of one, or an alias like `fw` or `trades`) posts that whole section. Discord suggests section names as you type. |
+| `/rules can I move a CB to S` | Anything else is a keyword search: filler words are dropped, and the lines matching the most remaining words are posted, grouped by section. |
+| `/rules` | Lists the sections and links #league-rules. |
 
 `/clear-archive` needs **Manage Channels** and replies only to the caller. `/rules` is open to everyone and replies **publicly but silently**: the message is visible in the channel, but it's sent with Discord's suppress-notifications flag and `allowed_mentions: none`, so nobody gets pinged.
 
@@ -103,7 +104,8 @@ The account also has an AWS Budget that alerts at $0.01 of actual spend and at a
 
 ```
 src/janitor/index.py        # cleanup worker: Discord REST, dry run, safety stops, follow-up message
-src/rules/index.py          # /rules worker: reads #league-rules, topic + keyword answers, silent public reply
+src/rules/index.py          # /rules worker: reads #league-rules, section or keyword answers, silent public reply
+src/rules_config.json       # /rules section aliases and ignored filler words
 src/commands.json           # every slash command definition (registered in one bulk overwrite)
 tests/test_rules.py         # unit tests for rules parsing and answers (run in CI)
 src/interactions/index.js   # Discord HTTPS endpoint: signature check, per-command authz, deferred reply
@@ -136,7 +138,7 @@ Prerequisites: an AWS account, the AWS CLI, Python 3, and a Discord application 
 ## Roadmap
 
 - [x] `/clear-archive` archive cleanup
-- [x] `/rules` by topic or keyword, read live from #league-rules
+- [x] `/rules`: one search box for sections or keywords, read live from #league-rules
 - [x] Error alarms with email alerts
 - [x] Keyless CD from GitHub Actions (OIDC)
 - [ ] Weekly commissioner report (new members, open teams, inactive owners)

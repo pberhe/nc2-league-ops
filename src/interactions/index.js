@@ -7,9 +7,10 @@ const ok=o=>({statusCode:200,headers:{'content-type':'application/json'},body:JS
 const say=t=>ok({type:4,data:{content:t,flags:64}});
 // perm: Discord permission bit the caller needs (16 = Manage Channels, 0 = anyone)
 // flags: 64 = only the caller sees the reply, 4096 = public but silent (no notifications)
+const SECTIONS=['General','Trading','Scheduling','Position changes','Streaming','Gameplay','4th down'];
 const CMDS={
   'clear-archive':{fn:E.JANITOR,perm:16n,flags:64,args:o=>({dry_run:(o.mode||'delete')!=='delete'})},
-  'rules':{fn:E.RULES,perm:0n,flags:4096,args:o=>({topic:o.topic,search:o.search})}
+  'rules':{fn:E.RULES,perm:0n,flags:4096,args:o=>({query:o.search})}
 };
 exports.handler=async ev=>{
   const h=ev.headers||{};
@@ -19,6 +20,12 @@ exports.handler=async ev=>{
   if(!v)return{statusCode:401,body:'invalid request signature'};
   const i=JSON.parse(body);
   if(i.type===1)return ok({type:1});
+  if(i.type===4){ // autocomplete: suggest section names while typing /rules
+    const q=String(i.data.options?.[0]?.value||'').trim();
+    const opts=SECTIONS.filter(s=>s.toLowerCase().includes(q.toLowerCase()));
+    if(q&&!opts.some(s=>s.toLowerCase()===q.toLowerCase()))opts.unshift(q);
+    return ok({type:8,data:{choices:opts.slice(0,25).map(s=>({name:s.slice(0,100),value:s.slice(0,60)}))}});
+  }
   const cmd=i.type===2&&CMDS[i.data.name];
   if(!cmd)return say('Unknown command.');
   if(i.guild_id!==E.GUILD_ID)return say('Not available in this server.');

@@ -17,7 +17,7 @@ python3 scripts/build_template.py
 # CloudFormation takes inline templates up to 51,200 bytes. The committed template is
 # pretty-printed for review; deploy a minified copy so no S3 bucket is needed.
 DEPLOY_TEMPLATE="$(mktemp --suffix=.json)"
-python3 -c "import json,sys; json.dump(json.load(open('infra/template.json')), open(sys.argv[1],'w'), separators=(',',':'))" "$DEPLOY_TEMPLATE"
+python3 -c "import json,sys; json.dump(json.load(open('infra/template.json')), open(sys.argv[1],'w'), separators=(',',':'), ensure_ascii=False)" "$DEPLOY_TEMPLATE"
 SIZE=$(wc -c < "$DEPLOY_TEMPLATE")
 echo "deploy template: $SIZE bytes (limit 51200)"
 if (( SIZE > 51200 )); then echo "Template too large even minified; move to an S3 bucket" >&2; exit 1; fi

@@ -141,7 +141,9 @@ template = {
             "Description": "Answers /rules by topic or keyword from the #league-rules message",
             "Environment": {"Variables": {
                 "TOKEN_PARAM": REF("BotTokenParam"), "APP_ID": REF("AppId"),
-                "RULES_CHANNEL_ID": REF("RulesChannelId")}},
+                "RULES_CHANNEL_ID": REF("RulesChannelId"),
+                "RULES_CONFIG": json.dumps(json.loads((ROOT / "src" / "rules_config.json").read_text()),
+                                           separators=(",", ":"))}},
             "Code": {"ZipFile": src("src/rules/index.py")}}},
         "RulesAsync": {"Type": "AWS::Lambda::EventInvokeConfig", "Properties": {
             "FunctionName": REF("RulesFn"), "Qualifier": "$LATEST", "MaximumRetryAttempts": 0}},
@@ -233,5 +235,5 @@ template = {
 }
 
 out = ROOT / "infra" / "template.json"
-out.write_text(json.dumps(template, indent=2) + "\n")
+out.write_text(json.dumps(template, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 print(f"wrote {out.relative_to(ROOT)}")
