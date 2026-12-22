@@ -30,4 +30,4 @@ aws lambda invoke --region "$REGION" --function-name nc2-archive-janitor \
   --cli-binary-format raw-in-base64-out --payload '{"action":"register"}' /tmp/register.json >/dev/null
 python3 -c "import json;r=json.load(open('/tmp/register.json'));print('registered commands:',[c['name'] for c in r])"
 aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" \
-  --query "Stacks[0].Outputs[?OutputKey=='InteractionsUrl'].OutputValue" --output text
+  --query "Stacks[0].Outputs[].[OutputKey,OutputValue]" --output text
