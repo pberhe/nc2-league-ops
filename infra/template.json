@@ -36,6 +36,29 @@
       "Type": "String",
       "Default": "1544119045790502922",
       "Description": "Discord channel that holds the league rules message"
+    },
+    "NeonLeague": {
+      "Type": "String",
+      "Default": "NC3",
+      "Description": "NeonSportz league abbreviation"
+    },
+    "CommishChannelId": {
+      "Type": "String",
+      "Default": "1058837075408990278",
+      "Description": "Channel for unplayed-games alerts (#commish-corner)"
+    },
+    "AlertRoles": {
+      "Type": "String",
+      "Default": "Commish,co commishes",
+      "Description": "Roles pinged by unplayed-games alerts (names, comma-separated)"
+    },
+    "WarnAt": {
+      "Type": "Number",
+      "Default": 6
+    },
+    "FlagAt": {
+      "Type": "Number",
+      "Default": 8
     }
   },
   "Resources": {
@@ -144,11 +167,11 @@
             "MAX_DELETES": {
               "Ref": "MaxDeletes"
             },
-            "COMMANDS": "[{\"name\":\"clear-archive\",\"description\":\"Delete last week's game channels from Game Archive (run before importing)\",\"default_member_permissions\":\"16\",\"options\":[{\"type\":3,\"name\":\"mode\",\"description\":\"Delete (default) removes the channels; Preview only lists them\",\"choices\":[{\"name\":\"Delete\",\"value\":\"delete\"},{\"name\":\"Preview\",\"value\":\"preview\"}]}]},{\"name\":\"rules\",\"description\":\"Look up the league rules: type a section (trading, 4th down...) or any words\",\"options\":[{\"type\":3,\"name\":\"search\",\"description\":\"A section name or words to look for\",\"autocomplete\":true,\"max_length\":60}]}]"
+            "COMMANDS": "[{\"name\":\"clear-archive\",\"description\":\"Delete last week's game channels from Game Archive (run before importing)\",\"default_member_permissions\":\"16\",\"options\":[{\"type\":3,\"name\":\"mode\",\"description\":\"Delete (default) removes the channels; Preview only lists them\",\"choices\":[{\"name\":\"Delete\",\"value\":\"delete\"},{\"name\":\"Preview\",\"value\":\"preview\"}]}]},{\"name\":\"rules\",\"description\":\"Look up the league rules: type a section (trading, 4th down...) or any words\",\"options\":[{\"type\":3,\"name\":\"search\",\"description\":\"A section name or words to look for\",\"autocomplete\":true,\"max_length\":60}]},{\"name\":\"unplayed\",\"description\":\"Unplayed games per owner this regular season (FW losses + fair sims)\",\"default_member_permissions\":\"16\"}]"
           }
         },
         "Code": {
-          "ZipFile": "import json, os, time, urllib.request, urllib.error, boto3\nAPI = \"https://discord.com/api/v10\"\nE = os.environ\n_tok = None\n\n\ndef tok():\n    global _tok\n    if _tok is None:\n        _tok = boto3.client(\"ssm\").get_parameter(Name=E[\"TOKEN_PARAM\"], WithDecryption=True)[\"Parameter\"][\"Value\"]\n    return _tok\n\n\ndef call(m, p, body=None):\n    for _ in range(5):\n        h = {\"Authorization\": \"Bot \" + tok(), \"User-Agent\": \"DiscordBot (nc2-janitor, 1.1)\",\n             \"X-Audit-Log-Reason\": \"NC2 Janitor\", \"Content-Type\": \"application/json\"}\n        req = urllib.request.Request(API + p, method=m, headers=h, data=json.dumps(body).encode() if body is not None else None)\n        try:\n            with urllib.request.urlopen(req, timeout=10) as r:\n                b = r.read()\n                return json.loads(b) if b else None\n        except urllib.error.HTTPError as e:\n            raw = e.read()\n            if e.code == 429:\n                time.sleep(float(json.loads(raw or b\"{}\").get(\"retry_after\", 1)) + 0.25)\n                continue\n            raise RuntimeError(f\"{m} {p} -> HTTP {e.code}: {raw[:200]!r}\")\n    raise RuntimeError(f\"{m} {p} rate limited\")\n\n\nCMD = json.loads(E[\"COMMANDS\"])  # every slash command, from src/commands.json\n\n\ndef cleanup(dry):\n    g = E[\"GUILD_ID\"]\n    cn = E.get(\"ARCHIVE_CATEGORY\", \"Game Archive\").lower()\n    chans = call(\"GET\", f\"/guilds/{g}/channels\")\n    cats = [c for c in chans if c[\"type\"] == 4 and c[\"name\"].strip().lower() == cn]\n    if len(cats) != 1:\n        raise RuntimeError(f\"Expected 1 '{cn}' category, found {len(cats)}\")\n    t = sorted([c for c in chans if c.get(\"parent_id\") == cats[0][\"id\"]], key=lambda c: c.get(\"position\", 0))\n    out = {\"found\": len(t), \"channels\": [c[\"name\"] for c in t], \"dry_run\": dry, \"deleted\": [], \"failed\": []}\n    if dry:\n        return out\n    if len(t) > int(E.get(\"MAX_DELETES\", \"40\")):\n        raise RuntimeError(f\"Safety stop: {len(t)} channels is over MAX_DELETES\")\n    for c in t:\n        try:\n            call(\"DELETE\", f\"/channels/{c['id']}\")\n            out[\"deleted\"].append(c[\"name\"])\n        except Exception as e:\n            out[\"failed\"].append(f\"{c['name']}: {e}\")\n    return out\n\n\ndef msg(o):\n    ls = \"\\n\".join(\"- \" + n for n in o[\"channels\"][:40])\n    if o[\"dry_run\"]:\n        s = f\"**Preview:** {o['found']} channel(s) in Game Archive would be deleted.\\n{ls}\"\n        return s + (\"\\nRun `/clear-archive` to delete them.\" if o[\"found\"] else \"\\nNothing to clean. Go ahead and import.\")\n    s = f\"**Deleted {len(o['deleted'])} of {o['found']}** Game Archive channel(s).\"\n    if o[\"failed\"]:\n        return s + \"\\nFailed:\\n\" + \"\\n\".join(o[\"failed\"])[:1500]\n    return s + \"\\nArchive is clear. Press Import in Neon.\"\n\n\ndef handler(ev, ctx):\n    ev = ev or {}\n    if ev.get(\"action\") == \"register\":\n        return call(\"PUT\", f\"/applications/{E['APP_ID']}/guilds/{E['GUILD_ID']}/commands\", CMD)\n    itok = ev.get(\"interaction_token\")\n    try:\n        o = cleanup(ev.get(\"dry_run\", True))\n        text, err = msg(o), bool(o[\"failed\"])\n    except Exception as e:\n        o, text, err = {\"error\": str(e)}, f\"Janitor error: {e}\"[:1900], True\n    print(json.dumps({\"user\": ev.get(\"user\"), **o, \"deleted_count\": len(o.get(\"deleted\", [])), \"failed_count\": len(o.get(\"failed\", []))}))\n    if itok:\n        call(\"PATCH\", f\"/webhooks/{E['APP_ID']}/{itok}/messages/@original\", {\"content\": text[:1990]})\n    if err:\n        raise RuntimeError(text)\n    return o\n"
+          "ZipFile": "import json, os, time, urllib.request, urllib.error, boto3\nAPI = \"https://discord.com/api/v10\"\nE = os.environ\n_tok = None\ndef tok():\n    global _tok\n    if _tok is None:\n        _tok = boto3.client(\"ssm\").get_parameter(Name=E[\"TOKEN_PARAM\"], WithDecryption=True)[\"Parameter\"][\"Value\"]\n    return _tok\ndef call(m, p, body=None):\n    for _ in range(5):\n        h = {\"Authorization\": \"Bot \" + tok(), \"User-Agent\": \"DiscordBot (nc2-janitor, 1.1)\",\n             \"X-Audit-Log-Reason\": \"NC2 Janitor\", \"Content-Type\": \"application/json\"}\n        req = urllib.request.Request(API + p, method=m, headers=h, data=json.dumps(body).encode() if body is not None else None)\n        try:\n            with urllib.request.urlopen(req, timeout=10) as r:\n                b = r.read()\n                return json.loads(b) if b else None\n        except urllib.error.HTTPError as e:\n            raw = e.read()\n            if e.code == 429:\n                time.sleep(float(json.loads(raw or b\"{}\").get(\"retry_after\", 1)) + 0.25)\n                continue\n            raise RuntimeError(f\"{m} {p} -> HTTP {e.code}: {raw[:200]!r}\")\n    raise RuntimeError(f\"{m} {p} rate limited\")\nCMD = json.loads(E[\"COMMANDS\"])  # every slash command, from src/commands.json\ndef cleanup(dry):\n    g = E[\"GUILD_ID\"]\n    cn = E.get(\"ARCHIVE_CATEGORY\", \"Game Archive\").lower()\n    chans = call(\"GET\", f\"/guilds/{g}/channels\")\n    cats = [c for c in chans if c[\"type\"] == 4 and c[\"name\"].strip().lower() == cn]\n    if len(cats) != 1:\n        raise RuntimeError(f\"Expected 1 '{cn}' category, found {len(cats)}\")\n    t = sorted([c for c in chans if c.get(\"parent_id\") == cats[0][\"id\"]], key=lambda c: c.get(\"position\", 0))\n    out = {\"found\": len(t), \"channels\": [c[\"name\"] for c in t], \"dry_run\": dry, \"deleted\": [], \"failed\": []}\n    if dry:\n        return out\n    if len(t) > int(E.get(\"MAX_DELETES\", \"40\")):\n        raise RuntimeError(f\"Safety stop: {len(t)} channels is over MAX_DELETES\")\n    for c in t:\n        try:\n            call(\"DELETE\", f\"/channels/{c['id']}\")\n            out[\"deleted\"].append(c[\"name\"])\n        except Exception as e:\n            out[\"failed\"].append(f\"{c['name']}: {e}\")\n    return out\ndef msg(o):\n    ls = \"\\n\".join(\"- \" + n for n in o[\"channels\"][:40])\n    if o[\"dry_run\"]:\n        s = f\"**Preview:** {o['found']} channel(s) in Game Archive would be deleted.\\n{ls}\"\n        return s + (\"\\nRun `/clear-archive` to delete them.\" if o[\"found\"] else \"\\nNothing to clean. Go ahead and import.\")\n    s = f\"**Deleted {len(o['deleted'])} of {o['found']}** Game Archive channel(s).\"\n    if o[\"failed\"]:\n        return s + \"\\nFailed:\\n\" + \"\\n\".join(o[\"failed\"])[:1500]\n    return s + \"\\nArchive is clear. Press Import in Neon.\"\ndef handler(ev, ctx):\n    ev = ev or {}\n    if ev.get(\"action\") == \"register\":\n        return call(\"PUT\", f\"/applications/{E['APP_ID']}/guilds/{E['GUILD_ID']}/commands\", CMD)\n    itok = ev.get(\"interaction_token\")\n    try:\n        o = cleanup(ev.get(\"dry_run\", True))\n        text, err = msg(o), bool(o[\"failed\"])\n    except Exception as e:\n        o, text, err = {\"error\": str(e)}, f\"Janitor error: {e}\"[:1900], True\n    print(json.dumps({\"user\": ev.get(\"user\"), **o, \"deleted_count\": len(o.get(\"deleted\", [])), \"failed_count\": len(o.get(\"failed\", []))}))\n    if itok:\n        call(\"PATCH\", f\"/webhooks/{E['APP_ID']}/{itok}/messages/@original\", {\"content\": text[:1990]})\n    if err:\n        raise RuntimeError(text)\n    return o\n"
         }
       }
     },
@@ -208,6 +231,12 @@
                         "RulesFn",
                         "Arn"
                       ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "UnplayedFn",
+                        "Arn"
+                      ]
                     }
                   ]
                 }
@@ -262,11 +291,14 @@
             },
             "RULES": {
               "Ref": "RulesFn"
+            },
+            "UNPLAYED": {
+              "Ref": "UnplayedFn"
             }
           }
         },
         "Code": {
-          "ZipFile": "const c=require('crypto');\nconst {LambdaClient,InvokeCommand}=require('@aws-sdk/client-lambda');\nconst lam=new LambdaClient({});\nconst E=process.env;\nconst PK=c.createPublicKey({key:Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),Buffer.from(E.PUBLIC_KEY,'hex')]),format:'der',type:'spki'});\nconst ok=o=>({statusCode:200,headers:{'content-type':'application/json'},body:JSON.stringify(o)});\nconst say=t=>ok({type:4,data:{content:t,flags:64}});\n// perm: Discord permission bit the caller needs (16 = Manage Channels, 0 = anyone)\n// flags: 64 = only the caller sees the reply, 4096 = public but silent (no notifications)\nconst SECTIONS=['General','Trading','Scheduling','Position changes','Streaming','Gameplay','4th down'];\nconst CMDS={\n  'clear-archive':{fn:E.JANITOR,perm:16n,flags:64,args:o=>({dry_run:(o.mode||'delete')!=='delete'})},\n  'rules':{fn:E.RULES,perm:0n,flags:4096,args:o=>({query:o.search})}\n};\nexports.handler=async ev=>{\n  const h=ev.headers||{};\n  const body=ev.isBase64Encoded?Buffer.from(ev.body||'','base64').toString():(ev.body||'');\n  let v=false;\n  try{v=c.verify(null,Buffer.from(h['x-signature-timestamp']+body),PK,Buffer.from(h['x-signature-ed25519'],'hex'));}catch(e){}\n  if(!v)return{statusCode:401,body:'invalid request signature'};\n  const i=JSON.parse(body);\n  if(i.type===1)return ok({type:1});\n  if(i.type===4){ // autocomplete: suggest section names while typing /rules\n    const q=String(i.data.options?.[0]?.value||'').trim();\n    const opts=SECTIONS.filter(s=>s.toLowerCase().includes(q.toLowerCase()));\n    if(q&&!opts.some(s=>s.toLowerCase()===q.toLowerCase()))opts.unshift(q);\n    return ok({type:8,data:{choices:opts.slice(0,25).map(s=>({name:s.slice(0,100),value:s.slice(0,60)}))}});\n  }\n  const cmd=i.type===2&&CMDS[i.data.name];\n  if(!cmd)return say('Unknown command.');\n  if(i.guild_id!==E.GUILD_ID)return say('Not available in this server.');\n  if(cmd.perm&&!(BigInt(i.member?.permissions||'0')&cmd.perm))return say('You need Manage Channels to use this.');\n  const o=Object.fromEntries((i.data.options||[]).map(x=>[x.name,x.value]));\n  await lam.send(new InvokeCommand({FunctionName:cmd.fn,InvocationType:'Event',\n    Payload:JSON.stringify({...cmd.args(o),interaction_token:i.token,user:i.member?.user?.username})}));\n  return ok({type:5,data:{flags:cmd.flags}});\n};\n"
+          "ZipFile": "const c=require('crypto');\nconst {LambdaClient,InvokeCommand}=require('@aws-sdk/client-lambda');\nconst lam=new LambdaClient({});\nconst E=process.env;\nconst PK=c.createPublicKey({key:Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),Buffer.from(E.PUBLIC_KEY,'hex')]),format:'der',type:'spki'});\nconst ok=o=>({statusCode:200,headers:{'content-type':'application/json'},body:JSON.stringify(o)});\nconst say=t=>ok({type:4,data:{content:t,flags:64}});\nconst SECTIONS=['General','Trading','Scheduling','Position changes','Streaming','Gameplay','4th down'];\nconst CMDS={\n  'clear-archive':{fn:E.JANITOR,perm:16n,flags:64,args:o=>({dry_run:(o.mode||'delete')!=='delete'})},\n  'rules':{fn:E.RULES,perm:0n,flags:4096,args:o=>({query:o.search})},\n  'unplayed':{fn:E.UNPLAYED,perm:16n,flags:64,args:()=>({action:'report'})}\n};\nexports.handler=async ev=>{\n  const h=ev.headers||{};\n  const body=ev.isBase64Encoded?Buffer.from(ev.body||'','base64').toString():(ev.body||'');\n  let v=false;\n  try{v=c.verify(null,Buffer.from(h['x-signature-timestamp']+body),PK,Buffer.from(h['x-signature-ed25519'],'hex'));}catch(e){}\n  if(!v)return{statusCode:401,body:'invalid request signature'};\n  const i=JSON.parse(body);\n  if(i.type===1)return ok({type:1});\n  if(i.type===4){ // autocomplete: suggest section names while typing /rules\n    const q=String(i.data.options?.[0]?.value||'').trim();\n    const opts=SECTIONS.filter(s=>s.toLowerCase().includes(q.toLowerCase()));\n    if(q&&!opts.some(s=>s.toLowerCase()===q.toLowerCase()))opts.unshift(q);\n    return ok({type:8,data:{choices:opts.slice(0,25).map(s=>({name:s.slice(0,100),value:s.slice(0,60)}))}});\n  }\n  const cmd=i.type===2&&CMDS[i.data.name];\n  if(!cmd)return say('Unknown command.');\n  if(i.guild_id!==E.GUILD_ID)return say('Not available in this server.');\n  if(cmd.perm&&!(BigInt(i.member?.permissions||'0')&cmd.perm))return say('You need Manage Channels to use this.');\n  const o=Object.fromEntries((i.data.options||[]).map(x=>[x.name,x.value]));\n  await lam.send(new InvokeCommand({FunctionName:cmd.fn,InvocationType:'Event',\n    Payload:JSON.stringify({...cmd.args(o),interaction_token:i.token,user:i.member?.user?.username})}));\n  return ok({type:5,data:{flags:cmd.flags}});\n};\n"
         }
       }
     },
@@ -407,7 +439,7 @@
           }
         },
         "Code": {
-          "ZipFile": "# /rules worker (see README)\nimport json, os, re, time, urllib.request, urllib.error\nAPI = \"https://discord.com/api/v10\"\nE = os.environ\nLIMIT = 1990\nCFG = json.loads(E[\"RULES_CONFIG\"])  # src/rules_config.json\n_tok = None\n\ndef tok():\n    global _tok\n    if _tok is None:\n        import boto3\n        _tok = boto3.client(\"ssm\").get_parameter(Name=E[\"TOKEN_PARAM\"], WithDecryption=True)[\"Parameter\"][\"Value\"]\n    return _tok\n\ndef call(m, p, body=None):\n    req = urllib.request.Request(API + p, method=m, data=None if body is None else json.dumps(body).encode(),\n                                 headers={\"Authorization\": \"Bot \" + tok(), \"Content-Type\": \"application/json\",\n                                          \"User-Agent\": \"DiscordBot (nc2-rules, 1)\"})\n    for _ in range(3):\n        try:\n            with urllib.request.urlopen(req, timeout=10) as r:\n                b = r.read()\n                return json.loads(b) if b else None\n        except urllib.error.HTTPError as e:\n            if e.code != 429:\n                raise RuntimeError(f\"{m} {p} -> HTTP {e.code}\")\n            time.sleep(2)\n    raise RuntimeError(f\"{m} {p} rate limited\")\n\ndef heading(line):\n    t = re.sub(r\"[^A-Za-z0-9 &/']\", \"\", line).strip()\n    letters = [c for c in t if c.isalpha()]\n    if not letters or len(t) > 40 or sum(c.isupper() for c in letters) < 0.8 * len(letters):\n        return None\n    return \" \".join(w.capitalize() for w in t.split())\n\ndef sections(text):\n    # headless chunks join the previous section\n    out = []\n    for i, chunk in enumerate(c.strip() for c in re.split(r\"(?m)^\\s*-{3,}\\s*$\", text)):\n        if not chunk:\n            continue\n        first, _, rest = chunk.partition(\"\\n\")\n        h = heading(first)\n        if i == 0:\n            out.append((\"General\", rest.strip() if h else chunk))\n        elif h:\n            out.append((h, rest.strip()))\n        elif out:\n            out[-1] = (out[-1][0], out[-1][1] + \"\\n\\n\" + chunk)\n    return out\n\ndef fit(text, chan):\n    if len(text) <= LIMIT:\n        return text\n    more = f\"\\n... full rules in <#{chan}>\"\n    return text[:LIMIT - len(more)].rsplit(\"\\n\", 1)[0] + more\n\ndef answer(text, q=None, chan=\"0\"):\n    secs, q = sections(text), (q or \"\").strip().lower()\n    if not q:\n        return f\"📝 Rules: <#{chan}>. Sections: \" + \", \".join(n for n, _ in secs) + \".\"\n    k = CFG[\"aliases\"].get(q, q)\n    for name, body in secs:\n        if k == name.lower() or (len(k) > 2 and name.lower().startswith(k)):\n            return fit(f\"📝 **League Rules: {name}**\\n{body}\", chan)\n    words = [w for w in re.findall(r\"[a-z0-9]+\", q) if w not in CFG[\"stop\"]] or q.split()\n    hits = [(sum(w in ln.lower() for w in words), n, ln.strip()) for n, b in secs for ln in b.splitlines()]\n    best = max((h[0] for h in hits), default=0)\n    if not best:\n        return f\"No rule mentions **{q}**.\"\n    groups = {}\n    for score, name, line in hits:\n        if score == best and line:\n            groups.setdefault(name, []).append(line)\n    body = \"\\n\\n\".join(f\"**{n}**\\n\" + \"\\n\".join(ls) for n, ls in groups.items())\n    return fit(f\"📝 **Rules matching \\\"{q}\\\"**\\n\\n{body}\", chan)\n\ndef rules_text(chan):\n    msgs = call(\"GET\", f\"/channels/{chan}/messages?limit=50\") or []\n    best = max((m.get(\"content\") or \"\" for m in msgs), key=len, default=\"\")\n    if len(best) < 200:\n        raise RuntimeError(\"Can't read rules: check Message Content Intent + Read Message History\")\n    return best\n\ndef handler(ev, ctx):\n    ev, chan = ev or {}, E[\"RULES_CHANNEL_ID\"]\n    itok, err = ev.get(\"interaction_token\"), None\n    try:\n        text = answer(rules_text(chan), ev.get(\"query\"), chan)\n    except Exception as e:\n        err = e\n        text = \"Couldn't read the rules right now; a commish was alerted.\"\n    print(json.dumps({\"user\": ev.get(\"user\"), \"query\": ev.get(\"query\"), \"error\": str(err) if err else None}))\n    if itok:\n        call(\"PATCH\", f\"/webhooks/{E['APP_ID']}/{itok}/messages/@original\",\n             {\"content\": text, \"allowed_mentions\": {\"parse\": []}})\n    if err:\n        raise err\n    return {\"text\": text}\n"
+          "ZipFile": "import json, os, re, time, urllib.request, urllib.error\nAPI = \"https://discord.com/api/v10\"\nE = os.environ\nLIMIT = 1990\nCFG = json.loads(E[\"RULES_CONFIG\"])  # src/rules_config.json\n_tok = None\ndef tok():\n    global _tok\n    if _tok is None:\n        import boto3\n        _tok = boto3.client(\"ssm\").get_parameter(Name=E[\"TOKEN_PARAM\"], WithDecryption=True)[\"Parameter\"][\"Value\"]\n    return _tok\ndef call(m, p, body=None):\n    req = urllib.request.Request(API + p, method=m, data=None if body is None else json.dumps(body).encode(),\n                                 headers={\"Authorization\": \"Bot \" + tok(), \"Content-Type\": \"application/json\",\n                                          \"User-Agent\": \"DiscordBot (nc2-rules, 1)\"})\n    for _ in range(3):\n        try:\n            with urllib.request.urlopen(req, timeout=10) as r:\n                b = r.read()\n                return json.loads(b) if b else None\n        except urllib.error.HTTPError as e:\n            if e.code != 429:\n                raise RuntimeError(f\"{m} {p} -> HTTP {e.code}\")\n            time.sleep(2)\n    raise RuntimeError(f\"{m} {p} rate limited\")\ndef heading(line):\n    t = re.sub(r\"[^A-Za-z0-9 &/']\", \"\", line).strip()\n    letters = [c for c in t if c.isalpha()]\n    if not letters or len(t) > 40 or sum(c.isupper() for c in letters) < 0.8 * len(letters):\n        return None\n    return \" \".join(w.capitalize() for w in t.split())\ndef sections(text):\n    out = []\n    for i, chunk in enumerate(c.strip() for c in re.split(r\"(?m)^\\s*-{3,}\\s*$\", text)):\n        if not chunk:\n            continue\n        first, _, rest = chunk.partition(\"\\n\")\n        h = heading(first)\n        if i == 0:\n            out.append((\"General\", rest.strip() if h else chunk))\n        elif h:\n            out.append((h, rest.strip()))\n        elif out:\n            out[-1] = (out[-1][0], out[-1][1] + \"\\n\\n\" + chunk)\n    return out\ndef fit(text, chan):\n    if len(text) <= LIMIT:\n        return text\n    more = f\"\\n... full rules in <#{chan}>\"\n    return text[:LIMIT - len(more)].rsplit(\"\\n\", 1)[0] + more\ndef answer(text, q=None, chan=\"0\"):\n    secs, q = sections(text), (q or \"\").strip().lower()\n    if not q:\n        return f\"📝 Rules: <#{chan}>. Sections: \" + \", \".join(n for n, _ in secs) + \".\"\n    k = CFG[\"aliases\"].get(q, q)\n    for name, body in secs:\n        if k == name.lower() or (len(k) > 2 and name.lower().startswith(k)):\n            return fit(f\"📝 **League Rules: {name}**\\n{body}\", chan)\n    words = [w for w in re.findall(r\"[a-z0-9]+\", q) if w not in CFG[\"stop\"]] or q.split()\n    hits = [(sum(w in ln.lower() for w in words), n, ln.strip()) for n, b in secs for ln in b.splitlines()]\n    best = max((h[0] for h in hits), default=0)\n    if not best:\n        return f\"No rule mentions **{q}**.\"\n    groups = {}\n    for score, name, line in hits:\n        if score == best and line:\n            groups.setdefault(name, []).append(line)\n    body = \"\\n\\n\".join(f\"**{n}**\\n\" + \"\\n\".join(ls) for n, ls in groups.items())\n    return fit(f\"📝 **Rules matching \\\"{q}\\\"**\\n\\n{body}\", chan)\ndef rules_text(chan):\n    msgs = call(\"GET\", f\"/channels/{chan}/messages?limit=50\") or []\n    best = max((m.get(\"content\") or \"\" for m in msgs), key=len, default=\"\")\n    if len(best) < 200:\n        raise RuntimeError(\"Can't read rules: check Message Content Intent + Read Message History\")\n    return best\ndef handler(ev, ctx):\n    ev, chan = ev or {}, E[\"RULES_CHANNEL_ID\"]\n    itok, err = ev.get(\"interaction_token\"), None\n    try:\n        text = answer(rules_text(chan), ev.get(\"query\"), chan)\n    except Exception as e:\n        err = e\n        text = \"Couldn't read the rules right now; a commish was alerted.\"\n    print(json.dumps({\"user\": ev.get(\"user\"), \"query\": ev.get(\"query\"), \"error\": str(err) if err else None}))\n    if itok:\n        call(\"PATCH\", f\"/webhooks/{E['APP_ID']}/{itok}/messages/@original\",\n             {\"content\": text, \"allowed_mentions\": {\"parse\": []}})\n    if err:\n        raise err\n    return {\"text\": text}\n"
         }
       }
     },
@@ -419,6 +451,197 @@
         },
         "Qualifier": "$LATEST",
         "MaximumRetryAttempts": 0
+      }
+    },
+    "UnplayedRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "nc2-unplayed-role",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+        ],
+        "Tags": [
+          {
+            "Key": "project",
+            "Value": "nc2-league-ops"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "read-bot-token",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "ssm:GetParameter",
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${BotTokenParam}"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "kms:Decrypt",
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "kms:ViaService": {
+                        "Fn::Sub": "ssm.${AWS::Region}.amazonaws.com"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "PolicyName": "alert-state-and-self-invoke",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "ssm:GetParameter",
+                    "ssm:PutParameter"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/nc2/unplayed/alerted"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "lambda:InvokeFunction",
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:nc2-unplayed"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "UnplayedLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": "/aws/lambda/nc2-unplayed",
+        "RetentionInDays": 14
+      }
+    },
+    "UnplayedFn": {
+      "Type": "AWS::Lambda::Function",
+      "DependsOn": "UnplayedLogs",
+      "Properties": {
+        "FunctionName": "nc2-unplayed",
+        "Runtime": "python3.13",
+        "Handler": "index.handler",
+        "Role": {
+          "Fn::GetAtt": [
+            "UnplayedRole",
+            "Arn"
+          ]
+        },
+        "Timeout": 60,
+        "MemorySize": 256,
+        "Architectures": [
+          "arm64"
+        ],
+        "Tags": [
+          {
+            "Key": "project",
+            "Value": "nc2-league-ops"
+          }
+        ],
+        "Description": "Counts regular-season unplayed games per owner from Neon; alerts commishes at thresholds",
+        "Environment": {
+          "Variables": {
+            "TOKEN_PARAM": {
+              "Ref": "BotTokenParam"
+            },
+            "APP_ID": {
+              "Ref": "AppId"
+            },
+            "GUILD_ID": {
+              "Ref": "GuildId"
+            },
+            "NEON_LEAGUE": {
+              "Ref": "NeonLeague"
+            },
+            "COMMISH_CHANNEL_ID": {
+              "Ref": "CommishChannelId"
+            },
+            "ALERT_ROLES": {
+              "Ref": "AlertRoles"
+            },
+            "WARN_AT": {
+              "Ref": "WarnAt"
+            },
+            "FLAG_AT": {
+              "Ref": "FlagAt"
+            },
+            "STATE_PARAM": "/nc2/unplayed/alerted"
+          }
+        },
+        "Code": {
+          "ZipFile": "import base64, json, os, re, time, urllib.request, urllib.error\nE = os.environ\nD = \"https://discord.com/api/v10\"\nN = \"https://neonsportz.com/api/leagues/\" + E[\"NEON_LEAGUE\"]\nWARN, FLAG = int(E[\"WARN_AT\"]), int(E[\"FLAG_AT\"])\n_c = {}\ndef aws(name):\n    if name not in _c:\n        import boto3\n        _c[name] = boto3.client(name)\n    return _c[name]\ndef tok():\n    if \"tok\" not in _c:\n        _c[\"tok\"] = aws(\"ssm\").get_parameter(Name=E[\"TOKEN_PARAM\"], WithDecryption=True)[\"Parameter\"][\"Value\"]\n    return _c[\"tok\"]\ndef http(url, m=\"GET\", body=None, bot=False):\n    h = {\"User-Agent\": \"DiscordBot (nc2-unplayed, 1)\", \"Content-Type\": \"application/json\"}\n    if bot:\n        h[\"Authorization\"] = \"Bot \" + tok()\n    req = urllib.request.Request(url, method=m, headers=h, data=None if body is None else json.dumps(body).encode())\n    for _ in range(4):\n        try:\n            with urllib.request.urlopen(req, timeout=15) as r:\n                b = r.read()\n                return json.loads(b) if b else None\n        except urllib.error.HTTPError as e:\n            if e.code != 429:\n                raise RuntimeError(f\"{m} {url.split('?')[0]} -> HTTP {e.code}\")\n            time.sleep(float(e.headers.get(\"Retry-After\") or 2))\n    raise RuntimeError(f\"{url} rate limited\")\ndef count(games):\n    c = {}\n    for g in games:\n        if g[\"status\"] == 1 or g[\"stageIndex\"] != 1 or g[\"weekIndex\"] > 17:\n            continue\n        lost = ([(g[\"awayTeam\"], \"fw\")] if g[\"home_fw\"] else [(g[\"homeTeam\"], \"fw\")] if g[\"away_fw\"]\n                else [(g[\"homeTeam\"], \"sim\"), (g[\"awayTeam\"], \"sim\")] if g[\"simmed\"] else [])\n        for t, kind in lost:\n            m = (t or {}).get(\"leaguemember\")\n            if m:\n                u = m[\"user\"]\n                r = c.setdefault(t[\"abbrName\"], {\"team\": t[\"displayName\"], \"owner\": u[\"username\"],\n                                                 \"id\": u[\"discord_id\"], \"fw\": 0, \"sim\": 0})\n                r[kind] += 1\n    return c\ndef tally():\n    lg = http(N + \"/\")\n    url = f\"{N}/games/?size=100&stageIndex=1&seasonIndex={lg['season']}\"\n    games = []\n    while url:\n        j = http(url)\n        games += j[\"results\"]\n        url = j.get(\"next\")\n    return lg[\"season\"], lg.get(\"calendar_year\"), count(games)\ndef due(season, c, seen):\n    out = []\n    for ab, r in sorted(c.items()):\n        n = r[\"fw\"] + r[\"sim\"]\n        new = [lv for lv in (WARN, FLAG) if n >= lv and f\"{season}:{ab}:{r['id']}:{lv}\" not in seen]\n        if new:\n            out.append((max(new), ab, r))\n    return out\ndef line(lv, ab, r):\n    n = r[\"fw\"] + r[\"sim\"]\n    tag = \"\\U0001F6A8 reached the limit\" if lv == FLAG else \"\\u26A0\\uFE0F heads-up\"\n    return f\"{tag}: **{r['team']}** ({r['owner']}): {n} unplayed ({r['fw']} FW losses, {r['sim']} fair sims)\"\ndef norm(s):\n    return re.sub(r\"(es|s)$\", \"\", re.sub(r\"[^a-z]\", \"\", s.lower()))\ndef check():\n    season, year, c = tally()\n    p = E[\"STATE_PARAM\"]\n    try:\n        seen = set(json.loads(aws(\"ssm\").get_parameter(Name=p)[\"Parameter\"][\"Value\"]))\n    except aws(\"ssm\").exceptions.ParameterNotFound:\n        seen = set()\n    todo = due(season, c, seen)\n    if todo:\n        want = {norm(x) for x in E[\"ALERT_ROLES\"].split(\",\")}\n        ids = [r[\"id\"] for r in http(f\"{D}/guilds/{E['GUILD_ID']}/roles\", bot=True) if norm(r[\"name\"]) in want]\n        text = \" \".join(f\"<@&{i}>\" for i in ids) + f\"\\n**Unplayed games, {year} regular season** (warn {WARN}, limit {FLAG})\\n\"\n        http(f\"{D}/channels/{E['COMMISH_CHANNEL_ID']}/messages\", \"POST\",\n             {\"content\": text + \"\\n\".join(line(*t) for t in todo), \"allowed_mentions\": {\"roles\": ids}}, bot=True)\n        for lv, ab, r in todo:\n            seen |= {f\"{season}:{ab}:{r['id']}:{x}\" for x in (WARN, FLAG) if x <= lv}\n        keep = sorted(k for k in seen if k.startswith(f\"{season}:\"))\n        aws(\"ssm\").put_parameter(Name=p, Value=json.dumps(keep), Type=\"String\", Overwrite=True)\n        if len(ids) < len(want):\n            raise RuntimeError(f\"Posted, but found only {len(ids)} of the roles {E['ALERT_ROLES']}\")\n    print(json.dumps({\"season\": season, \"alerts\": [t[1] for t in todo]}))\ndef handler(ev, ctx):\n    ev = ev or {}\n    if \"requestContext\" in ev:  # Neon webhook: unsigned, so it only triggers a fresh read of Neon\n        b = ev.get(\"body\") or \"{}\"\n        if json.loads(base64.b64decode(b) if ev.get(\"isBase64Encoded\") else b).get(\"event\") == \"league_import_completed\":\n            aws(\"lambda\").invoke(FunctionName=ctx.function_name, InvocationType=\"Event\", Payload=b'{}')\n        return {\"statusCode\": 202, \"body\": \"ok\"}\n    if ev.get(\"action\") != \"report\":\n        return check()\n    season, year, c = tally()\n    rows = sorted(c.items(), key=lambda x: -(x[1][\"fw\"] + x[1][\"sim\"]))\n    body = \"\\n\".join(f\"`{r['fw'] + r['sim']:>2}` **{ab}** {r['owner']} ({r['fw']} FW, {r['sim']} sim)\" for ab, r in rows)\n    http(f\"{D}/webhooks/{E['APP_ID']}/{ev['interaction_token']}/messages/@original\", \"PATCH\",\n         {\"content\": f\"**Unplayed games, {year} regular season** (warn {WARN}, limit {FLAG})\\n\" + (body or \"None yet.\")})\n"
+        }
+      }
+    },
+    "UnplayedAsync": {
+      "Type": "AWS::Lambda::EventInvokeConfig",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "UnplayedFn"
+        },
+        "Qualifier": "$LATEST",
+        "MaximumRetryAttempts": 0
+      }
+    },
+    "UnplayedUrl": {
+      "Type": "AWS::Lambda::Url",
+      "Properties": {
+        "TargetFunctionArn": {
+          "Fn::GetAtt": [
+            "UnplayedFn",
+            "Arn"
+          ]
+        },
+        "AuthType": "NONE"
+      }
+    },
+    "UnplayedUrlPerm": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "UnplayedFn"
+        },
+        "Action": "lambda:InvokeFunctionUrl",
+        "Principal": "*",
+        "FunctionUrlAuthType": "NONE"
+      }
+    },
+    "UnplayedUrlInvokePerm": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "UnplayedFn"
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "*",
+        "InvokedViaFunctionUrl": true
       }
     },
     "AlertTopic": {
@@ -487,6 +710,39 @@
             "Name": "FunctionName",
             "Value": {
               "Ref": "RulesFn"
+            }
+          }
+        ],
+        "Statistic": "Sum",
+        "Period": 300,
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopic"
+          }
+        ]
+      }
+    },
+    "UnplayedErrorAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": "nc2-unplayed-errors",
+        "AlarmDescription": "Unplayed-games check failed (Neon API, Discord post, or a commish role name changed). Check /aws/lambda/nc2-unplayed logs.",
+        "Namespace": "AWS/Lambda",
+        "MetricName": "Errors",
+        "Dimensions": [
+          {
+            "Name": "FunctionName",
+            "Value": {
+              "Ref": "UnplayedFn"
             }
           }
         ],
@@ -824,7 +1080,7 @@
           }
         },
         "Code": {
-          "ZipFile": "\"\"\"Hourly config canary: catches the failures where Discord never reaches us.\n\nChecks, using the bot token, that Discord would still deliver /clear-archive:\nendpoint URL and public key match this stack, the command is registered,\nand exactly one archive category is visible. Raises on any problem so the\nLambda Errors metric (and the nc2-canary-failed alarm) sees it.\n\"\"\"\nimport json, os, urllib.request, boto3\nAPI = \"https://discord.com/api/v10\"\nE = os.environ\n_tok = None\n\n\ndef tok():\n    global _tok\n    if _tok is None:\n        _tok = boto3.client(\"ssm\").get_parameter(Name=E[\"TOKEN_PARAM\"], WithDecryption=True)[\"Parameter\"][\"Value\"]\n    return _tok\n\n\ndef get(p):\n    req = urllib.request.Request(API + p, headers={\n        \"Authorization\": \"Bot \" + tok(), \"User-Agent\": \"DiscordBot (nc2-canary, 1.0)\"})\n    with urllib.request.urlopen(req, timeout=10) as r:\n        return json.loads(r.read())\n\n\ndef handler(ev, ctx):\n    g, problems = E[\"GUILD_ID\"], []\n    app = get(\"/applications/@me\")\n    url = (app.get(\"interactions_endpoint_url\") or \"\").rstrip(\"/\")\n    if url != E[\"ENDPOINT_URL\"].rstrip(\"/\"):\n        problems.append(f\"Interactions Endpoint URL is '{url or 'unset'}', expected the stack's InteractionsUrl\")\n    if app.get(\"verify_key\") != E[\"PUBLIC_KEY\"]:\n        problems.append(\"Discord public key no longer matches PublicKey; every request will get a 401\")\n    cmds = [c[\"name\"] for c in get(f\"/applications/{E['APP_ID']}/guilds/{g}/commands\")]\n    for want in (\"clear-archive\", \"rules\"):\n        if want not in cmds:\n            problems.append(f\"/{want} is not registered in the server (found {cmds})\")\n    cn = E.get(\"ARCHIVE_CATEGORY\", \"Game Archive\").lower()\n    cats = [c for c in get(f\"/guilds/{g}/channels\") if c[\"type\"] == 4 and c[\"name\"].strip().lower() == cn]\n    if len(cats) != 1:\n        problems.append(f\"Expected 1 '{cn}' category visible to the bot, found {len(cats)}\")\n    print(json.dumps({\"ok\": not problems, \"problems\": problems}))\n    if problems:\n        raise RuntimeError(\"; \".join(problems))\n    return {\"ok\": True}\n"
+          "ZipFile": "\"\"\"Hourly config canary: catches the failures where Discord never reaches us.\nChecks, using the bot token, that Discord would still deliver /clear-archive:\nendpoint URL and public key match this stack, the command is registered,\nand exactly one archive category is visible. Raises on any problem so the\nLambda Errors metric (and the nc2-canary-failed alarm) sees it.\n\"\"\"\nimport json, os, urllib.request, boto3\nAPI = \"https://discord.com/api/v10\"\nE = os.environ\n_tok = None\ndef tok():\n    global _tok\n    if _tok is None:\n        _tok = boto3.client(\"ssm\").get_parameter(Name=E[\"TOKEN_PARAM\"], WithDecryption=True)[\"Parameter\"][\"Value\"]\n    return _tok\ndef get(p):\n    req = urllib.request.Request(API + p, headers={\n        \"Authorization\": \"Bot \" + tok(), \"User-Agent\": \"DiscordBot (nc2-canary, 1.0)\"})\n    with urllib.request.urlopen(req, timeout=10) as r:\n        return json.loads(r.read())\ndef handler(ev, ctx):\n    g, problems = E[\"GUILD_ID\"], []\n    app = get(\"/applications/@me\")\n    url = (app.get(\"interactions_endpoint_url\") or \"\").rstrip(\"/\")\n    if url != E[\"ENDPOINT_URL\"].rstrip(\"/\"):\n        problems.append(f\"Interactions Endpoint URL is '{url or 'unset'}', expected the stack's InteractionsUrl\")\n    if app.get(\"verify_key\") != E[\"PUBLIC_KEY\"]:\n        problems.append(\"Discord public key no longer matches PublicKey; every request will get a 401\")\n    cmds = [c[\"name\"] for c in get(f\"/applications/{E['APP_ID']}/guilds/{g}/commands\")]\n    for want in (\"clear-archive\", \"rules\", \"unplayed\"):\n        if want not in cmds:\n            problems.append(f\"/{want} is not registered in the server (found {cmds})\")\n    cn = E.get(\"ARCHIVE_CATEGORY\", \"Game Archive\").lower()\n    cats = [c for c in get(f\"/guilds/{g}/channels\") if c[\"type\"] == 4 and c[\"name\"].strip().lower() == cn]\n    if len(cats) != 1:\n        problems.append(f\"Expected 1 '{cn}' category visible to the bot, found {len(cats)}\")\n    print(json.dumps({\"ok\": not problems, \"problems\": problems}))\n    if problems:\n        raise RuntimeError(\"; \".join(problems))\n    return {\"ok\": True}\n"
         }
       }
     },
@@ -934,12 +1190,21 @@
       "Properties": {
         "DashboardName": "nc2-league-ops",
         "DashboardBody": {
-          "Fn::Sub": "{\n \"start\": \"-P28D\",\n \"periodOverride\": \"inherit\",\n \"widgets\": [\n  {\n   \"type\": \"text\",\n   \"x\": 0,\n   \"y\": 0,\n   \"width\": 24,\n   \"height\": 3,\n   \"properties\": {\n    \"markdown\": \"# NC2 League Ops \\u2014 Service Health\\n**SLOs (rolling 28 days, 95% each):** `/clear-archive` answered without a 5xx \\u00b7 answered in < 3 s \\u00b7 cleanup run fully succeeds \\u00b7 cleanup finishes in < 30 s. Set the range to **4 weeks** to read the tiles as the SLO window. Definitions: `docs/slo.md` \\u00b7 Alerts: SNS `nc2-alerts` \\u00b7 Runbook: `docs/runbook.md`.\"\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 0,\n   \"y\": 3,\n   \"width\": 4,\n   \"height\": 4,\n   \"properties\": {\n    \"title\": \"Command OK % (SLO 95)\",\n    \"view\": \"singleValue\",\n    \"region\": \"${AWS::Region}\",\n    \"setPeriodToTimeRange\": true,\n    \"stat\": \"Sum\",\n    \"sparkline\": false,\n    \"metrics\": [\n     [\n      {\n       \"expression\": \"100*(1-FILL(u5,0)/(rq-FILL(u4,0)))\",\n       \"label\": \"Answered without 5xx\",\n       \"id\": \"s1\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"UrlRequestCount\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Sum\",\n       \"id\": \"rq\",\n       \"visible\": false\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Url4xxCount\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Sum\",\n       \"id\": \"u4\",\n       \"visible\": false\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Url5xxCount\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Sum\",\n       \"id\": \"u5\",\n       \"visible\": false\n      }\n     ]\n    ]\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 4,\n   \"y\": 3,\n   \"width\": 4,\n   \"height\": 4,\n   \"properties\": {\n    \"title\": \"Command < 3 s % (SLO 95)\",\n    \"view\": \"singleValue\",\n    \"region\": \"${AWS::Region}\",\n    \"setPeriodToTimeRange\": true,\n    \"stat\": \"Sum\",\n    \"sparkline\": false,\n    \"metrics\": [\n     [\n      \"AWS/Lambda\",\n      \"UrlRequestLatency\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"PR(:3000)\",\n       \"label\": \"% under 3 s\"\n      }\n     ]\n    ]\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 8,\n   \"y\": 3,\n   \"width\": 4,\n   \"height\": 4,\n   \"properties\": {\n    \"title\": \"Cleanup OK % (SLO 95)\",\n    \"view\": \"singleValue\",\n    \"region\": \"${AWS::Region}\",\n    \"setPeriodToTimeRange\": true,\n    \"stat\": \"Sum\",\n    \"sparkline\": false,\n    \"metrics\": [\n     [\n      {\n       \"expression\": \"100*(1-FILL(je,0)/ji)\",\n       \"label\": \"Runs fully succeeded\",\n       \"id\": \"s2\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Invocations\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"Sum\",\n       \"id\": \"ji\",\n       \"visible\": false\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Errors\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"Sum\",\n       \"id\": \"je\",\n       \"visible\": false\n      }\n     ]\n    ]\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 12,\n   \"y\": 3,\n   \"width\": 4,\n   \"height\": 4,\n   \"properties\": {\n    \"title\": \"Cleanup < 30 s % (SLO 95)\",\n    \"view\": \"singleValue\",\n    \"region\": \"${AWS::Region}\",\n    \"setPeriodToTimeRange\": true,\n    \"stat\": \"Sum\",\n    \"sparkline\": false,\n    \"metrics\": [\n     [\n      \"AWS/Lambda\",\n      \"Duration\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"PR(:30000)\",\n       \"label\": \"% under 30 s\"\n      }\n     ]\n    ]\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 16,\n   \"y\": 3,\n   \"width\": 4,\n   \"height\": 4,\n   \"properties\": {\n    \"title\": \"Canary OK %\",\n    \"view\": \"singleValue\",\n    \"region\": \"${AWS::Region}\",\n    \"setPeriodToTimeRange\": true,\n    \"stat\": \"Sum\",\n    \"sparkline\": false,\n    \"metrics\": [\n     [\n      {\n       \"expression\": \"100*(1-FILL(ce,0)/ci)\",\n       \"label\": \"Hourly checks passed\",\n       \"id\": \"s3\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Invocations\",\n      \"FunctionName\",\n      \"nc2-canary\",\n      {\n       \"stat\": \"Sum\",\n       \"id\": \"ci\",\n       \"visible\": false\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Errors\",\n      \"FunctionName\",\n      \"nc2-canary\",\n      {\n       \"stat\": \"Sum\",\n       \"id\": \"ce\",\n       \"visible\": false\n      }\n     ]\n    ]\n   }\n  },\n  {\n   \"type\": \"alarm\",\n   \"x\": 20,\n   \"y\": 3,\n   \"width\": 4,\n   \"height\": 8,\n   \"properties\": {\n    \"title\": \"Alarms\",\n    \"alarms\": [\n     \"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-interactions-errors\",\n     \"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-interactions-url-5xx\",\n     \"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-interactions-slow\",\n     \"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-archive-janitor-errors\",\n     \"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-archive-janitor-slow\",\n     \"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-canary-failed\",\n     \"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-canary-missing\"\n    ]\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 0,\n   \"y\": 7,\n   \"width\": 20,\n   \"height\": 4,\n   \"properties\": {\n    \"title\": \"Cleanup volume \\u2014 channels deleted vs failed\",\n    \"view\": \"bar\",\n    \"region\": \"${AWS::Region}\",\n    \"setPeriodToTimeRange\": true,\n    \"metrics\": [\n     [\n      \"NC2/Janitor\",\n      \"ChannelsDeleted\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Channels deleted\"\n      }\n     ],\n     [\n      \"NC2/Janitor\",\n      \"FailedDeletes\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Failed deletes\",\n       \"color\": \"#d62728\"\n      }\n     ]\n    ]\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 0,\n   \"y\": 11,\n   \"width\": 12,\n   \"height\": 6,\n   \"properties\": {\n    \"title\": \"Endpoint \\u2014 requests by outcome\",\n    \"view\": \"timeSeries\",\n    \"stacked\": false,\n    \"region\": \"${AWS::Region}\",\n    \"period\": 3600,\n    \"yAxis\": {\n     \"left\": {\n      \"min\": 0\n     }\n    },\n    \"metrics\": [\n     [\n      \"AWS/Lambda\",\n      \"UrlRequestCount\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Requests\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Url4xxCount\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"4xx (bad signature: expected, low)\",\n       \"color\": \"#ff7f0e\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Url5xxCount\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"5xx\",\n       \"color\": \"#d62728\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Errors\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Handler errors\",\n       \"color\": \"#9467bd\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Throttles\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Throttles\",\n       \"color\": \"#8c564b\"\n      }\n     ]\n    ]\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 12,\n   \"y\": 11,\n   \"width\": 12,\n   \"height\": 6,\n   \"properties\": {\n    \"title\": \"Endpoint \\u2014 latency at the function URL vs Discord 3 s\",\n    \"view\": \"timeSeries\",\n    \"region\": \"${AWS::Region}\",\n    \"period\": 3600,\n    \"yAxis\": {\n     \"left\": {\n      \"min\": 0,\n      \"label\": \"ms\"\n     }\n    },\n    \"metrics\": [\n     [\n      \"AWS/Lambda\",\n      \"UrlRequestLatency\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"p50\",\n       \"label\": \"p50\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"UrlRequestLatency\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Maximum\",\n       \"label\": \"max\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Duration\",\n      \"FunctionName\",\n      \"nc2-interactions\",\n      {\n       \"stat\": \"Maximum\",\n       \"label\": \"handler max\"\n      }\n     ]\n    ],\n    \"annotations\": {\n     \"horizontal\": [\n      {\n       \"label\": \"Alarm 2 s\",\n       \"value\": 2000,\n       \"color\": \"#ff7f0e\"\n      },\n      {\n       \"label\": \"Discord 3 s deadline\",\n       \"value\": 3000,\n       \"color\": \"#d62728\"\n      }\n     ]\n    }\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 0,\n   \"y\": 17,\n   \"width\": 12,\n   \"height\": 6,\n   \"properties\": {\n    \"title\": \"Janitor \\u2014 runs, errors, failed deletes\",\n    \"view\": \"timeSeries\",\n    \"stacked\": false,\n    \"region\": \"${AWS::Region}\",\n    \"period\": 3600,\n    \"yAxis\": {\n     \"left\": {\n      \"min\": 0\n     }\n    },\n    \"metrics\": [\n     [\n      \"AWS/Lambda\",\n      \"Invocations\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Runs\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Errors\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Errors\",\n       \"color\": \"#d62728\"\n      }\n     ],\n     [\n      \"NC2/Janitor\",\n      \"FailedDeletes\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Failed deletes\",\n       \"color\": \"#ff7f0e\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Throttles\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Throttles\",\n       \"color\": \"#8c564b\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"AsyncEventsDropped\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"Sum\",\n       \"label\": \"Async events dropped\",\n       \"color\": \"#9467bd\"\n      }\n     ]\n    ]\n   }\n  },\n  {\n   \"type\": \"metric\",\n   \"x\": 12,\n   \"y\": 17,\n   \"width\": 12,\n   \"height\": 6,\n   \"properties\": {\n    \"title\": \"Janitor \\u2014 duration vs 30 s SLO / 120 s timeout\",\n    \"view\": \"timeSeries\",\n    \"region\": \"${AWS::Region}\",\n    \"period\": 3600,\n    \"yAxis\": {\n     \"left\": {\n      \"min\": 0,\n      \"label\": \"ms\"\n     }\n    },\n    \"metrics\": [\n     [\n      \"AWS/Lambda\",\n      \"Duration\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"p50\",\n       \"label\": \"p50\"\n      }\n     ],\n     [\n      \"AWS/Lambda\",\n      \"Duration\",\n      \"FunctionName\",\n      \"nc2-archive-janitor\",\n      {\n       \"stat\": \"Maximum\",\n       \"label\": \"max\"\n      }\n     ]\n    ],\n    \"annotations\": {\n     \"horizontal\": [\n      {\n       \"label\": \"SLO 30 s\",\n       \"value\": 30000,\n       \"color\": \"#ff7f0e\"\n      },\n      {\n       \"label\": \"Timeout 120 s\",\n       \"value\": 120000,\n       \"color\": \"#d62728\"\n      }\n     ]\n    }\n   }\n  },\n  {\n   \"type\": \"log\",\n   \"x\": 0,\n   \"y\": 23,\n   \"width\": 14,\n   \"height\": 7,\n   \"properties\": {\n    \"title\": \"Janitor run history\",\n    \"region\": \"${AWS::Region}\",\n    \"view\": \"table\",\n    \"query\": \"SOURCE '/aws/lambda/nc2-archive-janitor' | fields @timestamp, user, dry_run, found, deleted_count, failed_count, error\\n| filter ispresent(found) or ispresent(error)\\n| sort @timestamp desc\\n| limit 25\"\n   }\n  },\n  {\n   \"type\": \"log\",\n   \"x\": 14,\n   \"y\": 23,\n   \"width\": 10,\n   \"height\": 7,\n   \"properties\": {\n    \"title\": \"Canary problems\",\n    \"region\": \"${AWS::Region}\",\n    \"view\": \"table\",\n    \"query\": \"SOURCE '/aws/lambda/nc2-canary' | fields @timestamp, ok, @message\\n| filter @message like /\\\"ok\\\": false/ or @message like /(?i)(error|traceback|timed out)/\\n| sort @timestamp desc\\n| limit 25\"\n   }\n  },\n  {\n   \"type\": \"log\",\n   \"x\": 0,\n   \"y\": 30,\n   \"width\": 12,\n   \"height\": 6,\n   \"properties\": {\n    \"title\": \"Cold starts & memory (per day)\",\n    \"region\": \"${AWS::Region}\",\n    \"view\": \"table\",\n    \"query\": \"SOURCE '/aws/lambda/nc2-interactions' | SOURCE '/aws/lambda/nc2-archive-janitor' | filter @type = \\\"REPORT\\\"\\n| stats count(*) as runs, count(@initDuration) as coldStarts, max(@initDuration) as maxInitMs, max(@duration) as maxMs, max(@maxMemoryUsed/1000/1000) as maxMemMB by @log, bin(1d)\\n| sort bin(1d) desc\"\n   }\n  },\n  {\n   \"type\": \"log\",\n   \"x\": 12,\n   \"y\": 30,\n   \"width\": 12,\n   \"height\": 6,\n   \"properties\": {\n    \"title\": \"Errors & timeouts (all functions)\",\n    \"region\": \"${AWS::Region}\",\n    \"view\": \"table\",\n    \"query\": \"SOURCE '/aws/lambda/nc2-interactions' | SOURCE '/aws/lambda/nc2-archive-janitor' | SOURCE '/aws/lambda/nc2-canary' | fields @timestamp, @log, @message\\n| filter @message like /(?i)(error|exception|traceback|task timed out)/\\n| sort @timestamp desc\\n| limit 50\"\n   }\n  }\n ]\n}\n"
+          "Fn::Sub": "{\"start\":\"-P28D\",\"periodOverride\":\"inherit\",\"widgets\":[{\"type\":\"text\",\"x\":0,\"y\":0,\"width\":24,\"height\":3,\"properties\":{\"markdown\":\"# NC2 League Ops \\u2014 Service Health\\n**SLOs (rolling 28 days, 95% each):** `/clear-archive` answered without a 5xx \\u00b7 answered in < 3 s \\u00b7 cleanup run fully succeeds \\u00b7 cleanup finishes in < 30 s. Set the range to **4 weeks** to read the tiles as the SLO window. Definitions: `docs/slo.md` \\u00b7 Alerts: SNS `nc2-alerts` \\u00b7 Runbook: `docs/runbook.md`.\"}},{\"type\":\"metric\",\"x\":0,\"y\":3,\"width\":4,\"height\":4,\"properties\":{\"title\":\"Command OK % (SLO 95)\",\"view\":\"singleValue\",\"region\":\"${AWS::Region}\",\"setPeriodToTimeRange\":true,\"stat\":\"Sum\",\"sparkline\":false,\"metrics\":[[{\"expression\":\"100*(1-FILL(u5,0)/(rq-FILL(u4,0)))\",\"label\":\"Answered without 5xx\",\"id\":\"s1\"}],[\"AWS/Lambda\",\"UrlRequestCount\",\"FunctionName\",\"nc2-interactions\",{\"stat\":\"Sum\",\"id\":\"rq\",\"visible\":false}],[\"AWS/Lambda\",\"Url4xxCount\",\"FunctionName\",\"nc2-interactions\",{\"stat\":\"Sum\",\"id\":\"u4\",\"visible\":false}],[\"AWS/Lambda\",\"Url5xxCount\",\"FunctionName\",\"nc2-interactions\",{\"stat\":\"Sum\",\"id\":\"u5\",\"visible\":false}]]}},{\"type\":\"metric\",\"x\":4,\"y\":3,\"width\":4,\"height\":4,\"properties\":{\"title\":\"Command < 3 s % (SLO 95)\",\"view\":\"singleValue\",\"region\":\"${AWS::Region}\",\"setPeriodToTimeRange\":true,\"stat\":\"Sum\",\"sparkline\":false,\"metrics\":[[\"AWS/Lambda\",\"UrlRequestLatency\",\"FunctionName\",\"nc2-interactions\",{\"stat\":\"PR(:3000)\",\"label\":\"% under 3 s\"}]]}},{\"type\":\"metric\",\"x\":8,\"y\":3,\"width\":4,\"height\":4,\"properties\":{\"title\":\"Cleanup OK % (SLO 95)\",\"view\":\"singleValue\",\"region\":\"${AWS::Region}\",\"setPeriodToTimeRange\":true,\"stat\":\"Sum\",\"sparkline\":false,\"metrics\":[[{\"expression\":\"100*(1-FILL(je,0)/ji)\",\"label\":\"Runs fully succeeded\",\"id\":\"s2\"}],[\"AWS/Lambda\",\"Invocations\",\"FunctionName\",\"nc2-archive-janitor\",{\"stat\":\"Sum\",\"id\":\"ji\",\"visible\":false}],[\"AWS/Lambda\",\"Errors\",\"FunctionName\",\"nc2-archive-janitor\",{\"stat\":\"Sum\",\"id\":\"je\",\"visible\":false}]]}},{\"type\":\"metric\",\"x\":12,\"y\":3,\"width\":4,\"height\":4,\"properties\":{\"title\":\"Cleanup < 30 s % (SLO 95)\",\"view\":\"singleValue\",\"region\":\"${AWS::Region}\",\"setPeriodToTimeRange\":true,\"stat\":\"Sum\",\"sparkline\":false,\"metrics\":[[\"AWS/Lambda\",\"Duration\",\"FunctionName\",\"nc2-archive-janitor\",{\"stat\":\"PR(:30000)\",\"label\":\"% under 30 s\"}]]}},{\"type\":\"metric\",\"x\":16,\"y\":3,\"width\":4,\"height\":4,\"properties\":{\"title\":\"Canary OK %\",\"view\":\"singleValue\",\"region\":\"${AWS::Region}\",\"setPeriodToTimeRange\":true,\"stat\":\"Sum\",\"sparkline\":false,\"metrics\":[[{\"expression\":\"100*(1-FILL(ce,0)/ci)\",\"label\":\"Hourly checks passed\",\"id\":\"s3\"}],[\"AWS/Lambda\",\"Invocations\",\"FunctionName\",\"nc2-canary\",{\"stat\":\"Sum\",\"id\":\"ci\",\"visible\":false}],[\"AWS/Lambda\",\"Errors\",\"FunctionName\",\"nc2-canary\",{\"stat\":\"Sum\",\"id\":\"ce\",\"visible\":false}]]}},{\"type\":\"alarm\",\"x\":20,\"y\":3,\"width\":4,\"height\":8,\"properties\":{\"title\":\"Alarms\",\"alarms\":[\"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-interactions-errors\",\"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-interactions-url-5xx\",\"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-interactions-slow\",\"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-archive-janitor-errors\",\"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-archive-janitor-slow\",\"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-canary-failed\",\"arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:nc2-canary-missing\"]}},{\"type\":\"metric\",\"x\":0,\"y\":7,\"width\":20,\"height\":4,\"properties\":{\"title\":\"Cleanup volume \\u2014 channels deleted vs failed\",\"view\":\"bar\",\"region\":\"${AWS::Region}\",\"setPeriodToTimeRange\":true,\"metrics\":[[\"NC2/Janitor\",\"ChannelsDeleted\",{\"stat\":\"Sum\",\"label\":\"Channels deleted\"}],[\"NC2/Janitor\",\"FailedDeletes\",{\"stat\":\"Sum\",\"label\":\"Failed deletes\",\"color\":\"#d62728\"}]]}},{\"type\":\"metric\",\"x\":0,\"y\":11,\"width\":12,\"height\":6,\"properties\":{\"title\":\"Endpoint \\u2014 requests by outcome\",\"view\":\"timeSeries\",\"stacked\":false,\"region\":\"${AWS::Region}\",\"period\":3600,\"yAxis\":{\"left\":{\"min\":0}},\"metrics\":[[\"AWS/Lambda\",\"UrlRequestCount\",\"FunctionName\",\"nc2-interactions\",{\"stat\":\"Sum\",\"label\":\"Requests\"}],[\"AWS/Lambda\",\"Url4xxCount\",\"FunctionName\",\"nc2-interactions\",{\"stat\":\"Sum\",\"label\":\"4xx (bad signature: expected, low)\",\"color\":\"#ff7f0e\"}],[\"AWS/Lambda\",\"Url5xxCount\",\"FunctionName\",\"nc2-interactions\",{\"stat\":\"Sum\",\"label\":\"5xx\",\"color\":\"#d62728\"}],[\"AWS/Lambda\",\"Errors\",\"FunctionName\",\"nc2-interactions\",{\"stat\":\"Sum\",\"label\":\"Handler errors\",\"color\":\"#9467bd\"}],[\"AWS/Lambda\",\"Throttles\",\"FunctionName\",\"nc2-interactions\",{\"stat\":\"Sum\",\"label\":\"Throttles\",\"color\":\"#8c564b\"}]]}},{\"type\":\"metric\",\"x\":12,\"y\":11,\"width\":12,\"height\":6,\"properties\":{\"title\":\"Endpoint \\u2014 latency at the function URL vs Discord 3 s\",\"view\":\"timeSeries\",\"region\":\"${AWS::Region}\",\"period\":3600,\"yAxis\":{\"left\":{\"min\":0,\"label\":\"ms\"}},\"metrics\":[[\"AWS/Lambda\",\"UrlRequestLatency\",\"FunctionName\",\"nc2-interactions\",{\"stat\":\"p50\",\"label\":\"p50\"}],[\"AWS/Lambda\",\"UrlRequestLatency\",\"FunctionName\",\"nc2-interactions\",{\"stat\":\"Maximum\",\"label\":\"max\"}],[\"AWS/Lambda\",\"Duration\",\"FunctionName\",\"nc2-interactions\",{\"stat\":\"Maximum\",\"label\":\"handler max\"}]],\"annotations\":{\"horizontal\":[{\"label\":\"Alarm 2 s\",\"value\":2000,\"color\":\"#ff7f0e\"},{\"label\":\"Discord 3 s deadline\",\"value\":3000,\"color\":\"#d62728\"}]}}},{\"type\":\"metric\",\"x\":0,\"y\":17,\"width\":12,\"height\":6,\"properties\":{\"title\":\"Janitor \\u2014 runs, errors, failed deletes\",\"view\":\"timeSeries\",\"stacked\":false,\"region\":\"${AWS::Region}\",\"period\":3600,\"yAxis\":{\"left\":{\"min\":0}},\"metrics\":[[\"AWS/Lambda\",\"Invocations\",\"FunctionName\",\"nc2-archive-janitor\",{\"stat\":\"Sum\",\"label\":\"Runs\"}],[\"AWS/Lambda\",\"Errors\",\"FunctionName\",\"nc2-archive-janitor\",{\"stat\":\"Sum\",\"label\":\"Errors\",\"color\":\"#d62728\"}],[\"NC2/Janitor\",\"FailedDeletes\",{\"stat\":\"Sum\",\"label\":\"Failed deletes\",\"color\":\"#ff7f0e\"}],[\"AWS/Lambda\",\"Throttles\",\"FunctionName\",\"nc2-archive-janitor\",{\"stat\":\"Sum\",\"label\":\"Throttles\",\"color\":\"#8c564b\"}],[\"AWS/Lambda\",\"AsyncEventsDropped\",\"FunctionName\",\"nc2-archive-janitor\",{\"stat\":\"Sum\",\"label\":\"Async events dropped\",\"color\":\"#9467bd\"}]]}},{\"type\":\"metric\",\"x\":12,\"y\":17,\"width\":12,\"height\":6,\"properties\":{\"title\":\"Janitor \\u2014 duration vs 30 s SLO / 120 s timeout\",\"view\":\"timeSeries\",\"region\":\"${AWS::Region}\",\"period\":3600,\"yAxis\":{\"left\":{\"min\":0,\"label\":\"ms\"}},\"metrics\":[[\"AWS/Lambda\",\"Duration\",\"FunctionName\",\"nc2-archive-janitor\",{\"stat\":\"p50\",\"label\":\"p50\"}],[\"AWS/Lambda\",\"Duration\",\"FunctionName\",\"nc2-archive-janitor\",{\"stat\":\"Maximum\",\"label\":\"max\"}]],\"annotations\":{\"horizontal\":[{\"label\":\"SLO 30 s\",\"value\":30000,\"color\":\"#ff7f0e\"},{\"label\":\"Timeout 120 s\",\"value\":120000,\"color\":\"#d62728\"}]}}},{\"type\":\"log\",\"x\":0,\"y\":23,\"width\":14,\"height\":7,\"properties\":{\"title\":\"Janitor run history\",\"region\":\"${AWS::Region}\",\"view\":\"table\",\"query\":\"SOURCE '/aws/lambda/nc2-archive-janitor' | fields @timestamp, user, dry_run, found, deleted_count, failed_count, error\\n| filter ispresent(found) or ispresent(error)\\n| sort @timestamp desc\\n| limit 25\"}},{\"type\":\"log\",\"x\":14,\"y\":23,\"width\":10,\"height\":7,\"properties\":{\"title\":\"Canary problems\",\"region\":\"${AWS::Region}\",\"view\":\"table\",\"query\":\"SOURCE '/aws/lambda/nc2-canary' | fields @timestamp, ok, @message\\n| filter @message like /\\\"ok\\\": false/ or @message like /(?i)(error|traceback|timed out)/\\n| sort @timestamp desc\\n| limit 25\"}},{\"type\":\"log\",\"x\":0,\"y\":30,\"width\":12,\"height\":6,\"properties\":{\"title\":\"Cold starts & memory (per day)\",\"region\":\"${AWS::Region}\",\"view\":\"table\",\"query\":\"SOURCE '/aws/lambda/nc2-interactions' | SOURCE '/aws/lambda/nc2-archive-janitor' | filter @type = \\\"REPORT\\\"\\n| stats count(*) as runs, count(@initDuration) as coldStarts, max(@initDuration) as maxInitMs, max(@duration) as maxMs, max(@maxMemoryUsed/1000/1000) as maxMemMB by @log, bin(1d)\\n| sort bin(1d) desc\"}},{\"type\":\"log\",\"x\":12,\"y\":30,\"width\":12,\"height\":6,\"properties\":{\"title\":\"Errors & timeouts (all functions)\",\"region\":\"${AWS::Region}\",\"view\":\"table\",\"query\":\"SOURCE '/aws/lambda/nc2-interactions' | SOURCE '/aws/lambda/nc2-archive-janitor' | SOURCE '/aws/lambda/nc2-canary' | fields @timestamp, @log, @message\\n| filter @message like /(?i)(error|exception|traceback|task timed out)/\\n| sort @timestamp desc\\n| limit 50\"}}]}"
         }
       }
     }
   },
   "Outputs": {
+    "UnplayedWebhookUrl": {
+      "Description": "Paste into Neon > Administration > Imports > Import webhook",
+      "Value": {
+        "Fn::GetAtt": [
+          "UnplayedUrl",
+          "FunctionUrl"
+        ]
+      }
+    },
     "InteractionsUrl": {
       "Description": "Paste into Discord Developer Portal > General Information > Interactions Endpoint URL",
       "Value": {

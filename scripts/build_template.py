@@ -8,13 +8,15 @@ import json
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-LIMIT = 4096
+LIMIT = 4 * 1024 * 1024  # CloudFormation's inline (ZipFile) package limit
 
 
 def src(path):
-    code = (ROOT / path).read_text()
-    if len(code) > LIMIT:
-        raise SystemExit(f"{path} is {len(code)} chars; inline code limit is {LIMIT}")
+    # Strip whole-line comments and blank lines: the deployed template must stay under 51,200 bytes.
+    code = "\n".join(ln for ln in (ROOT / path).read_text().splitlines()
+                     if ln.strip() and not ln.lstrip().startswith(("#", "//"))) + "\n"
+    if len(code.encode()) > LIMIT:
+        raise SystemExit(f"{path} is too large for inline code")
     return code
 
 
@@ -83,6 +85,13 @@ template = {
         "AlertEmail": {"Type": "String", "Description": "Where failure alerts are emailed"},
         "RulesChannelId": {"Type": "String", "Default": "1544119045790502922",
                            "Description": "Discord channel that holds the league rules message"},
+        "NeonLeague": {"Type": "String", "Default": "NC3", "Description": "NeonSportz league abbreviation"},
+        "CommishChannelId": {"Type": "String", "Default": "1058837075408990278",
+                             "Description": "Channel for unplayed-games alerts (#commish-corner)"},
+        "AlertRoles": {"Type": "String", "Default": "Commish,co commishes",
+                       "Description": "Roles pinged by unplayed-games alerts (names, comma-separated)"},
+        "WarnAt": {"Type": "Number", "Default": 6},
+        "FlagAt": {"Type": "Number", "Default": 8},
     },
     "Resources": {
         # ---------- Janitor: does the actual channel cleanup ----------
@@ -110,7 +119,8 @@ template = {
             "ManagedPolicyArns": [BASIC_EXEC], "Tags": TAGS,
             "Policies": [{"PolicyName": "invoke-workers", "PolicyDocument": {"Version": "2012-10-17", "Statement": [
                 {"Effect": "Allow", "Action": "lambda:InvokeFunction",
-                 "Resource": [{"Fn::GetAtt": ["Fn", "Arn"]}, {"Fn::GetAtt": ["RulesFn", "Arn"]}]}]}}]}},
+                 "Resource": [{"Fn::GetAtt": ["Fn", "Arn"]}, {"Fn::GetAtt": ["RulesFn", "Arn"]},
+                              {"Fn::GetAtt": ["UnplayedFn", "Arn"]}]}]}}]}},
         "IxLogs": log_group("nc2-interactions"),
         "Ix": {"Type": "AWS::Lambda::Function", "DependsOn": "IxLogs", "Properties": {
             "FunctionName": "nc2-interactions", "Runtime": "nodejs22.x", "Handler": "index.handler",
@@ -118,7 +128,8 @@ template = {
             "Architectures": ["arm64"], "Tags": TAGS,
             "Description": "Discord interactions endpoint for NC2 slash commands",
             "Environment": {"Variables": {"PUBLIC_KEY": REF("PublicKey"), "GUILD_ID": REF("GuildId"),
-                                          "JANITOR": REF("Fn"), "RULES": REF("RulesFn")}},
+                                          "JANITOR": REF("Fn"), "RULES": REF("RulesFn"),
+                                          "UNPLAYED": REF("UnplayedFn")}},
             "Code": {"ZipFile": src("src/interactions/index.js")}}},
         "IxUrl": {"Type": "AWS::Lambda::Url", "Properties": {
             "TargetFunctionArn": {"Fn::GetAtt": ["Ix", "Arn"]}, "AuthType": "NONE"}},
@@ -148,6 +159,38 @@ template = {
         "RulesAsync": {"Type": "AWS::Lambda::EventInvokeConfig", "Properties": {
             "FunctionName": REF("RulesFn"), "Qualifier": "$LATEST", "MaximumRetryAttempts": 0}},
 
+        # ---------- Unplayed games: Neon import webhook -> alerts; /unplayed -> report ----------
+        "UnplayedRole": {"Type": "AWS::IAM::Role", "Properties": {
+            "RoleName": "nc2-unplayed-role", "AssumeRolePolicyDocument": LAMBDA_TRUST,
+            "ManagedPolicyArns": [BASIC_EXEC], "Tags": TAGS, "Policies": [token_policy(), {
+                "PolicyName": "alert-state-and-self-invoke", "PolicyDocument": {"Version": "2012-10-17", "Statement": [
+                    {"Effect": "Allow", "Action": ["ssm:GetParameter", "ssm:PutParameter"],
+                     "Resource": SUB("arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/nc2/unplayed/alerted")},
+                    {"Effect": "Allow", "Action": "lambda:InvokeFunction",
+                     "Resource": SUB("arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:nc2-unplayed")}]}}]}},
+        "UnplayedLogs": log_group("nc2-unplayed"),
+        "UnplayedFn": {"Type": "AWS::Lambda::Function", "DependsOn": "UnplayedLogs", "Properties": {
+            "FunctionName": "nc2-unplayed", "Runtime": "python3.13", "Handler": "index.handler",
+            "Role": {"Fn::GetAtt": ["UnplayedRole", "Arn"]}, "Timeout": 60, "MemorySize": 256,
+            "Architectures": ["arm64"], "Tags": TAGS,
+            "Description": "Counts regular-season unplayed games per owner from Neon; alerts commishes at thresholds",
+            "Environment": {"Variables": {
+                "TOKEN_PARAM": REF("BotTokenParam"), "APP_ID": REF("AppId"), "GUILD_ID": REF("GuildId"),
+                "NEON_LEAGUE": REF("NeonLeague"), "COMMISH_CHANNEL_ID": REF("CommishChannelId"),
+                "ALERT_ROLES": REF("AlertRoles"), "WARN_AT": REF("WarnAt"), "FLAG_AT": REF("FlagAt"),
+                "STATE_PARAM": "/nc2/unplayed/alerted"}},
+            "Code": {"ZipFile": src("src/unplayed/index.py")}}},
+        "UnplayedAsync": {"Type": "AWS::Lambda::EventInvokeConfig", "Properties": {
+            "FunctionName": REF("UnplayedFn"), "Qualifier": "$LATEST", "MaximumRetryAttempts": 0}},
+        "UnplayedUrl": {"Type": "AWS::Lambda::Url", "Properties": {
+            "TargetFunctionArn": {"Fn::GetAtt": ["UnplayedFn", "Arn"]}, "AuthType": "NONE"}},
+        "UnplayedUrlPerm": {"Type": "AWS::Lambda::Permission", "Properties": {
+            "FunctionName": REF("UnplayedFn"), "Action": "lambda:InvokeFunctionUrl", "Principal": "*",
+            "FunctionUrlAuthType": "NONE"}},
+        "UnplayedUrlInvokePerm": {"Type": "AWS::Lambda::Permission", "Properties": {
+            "FunctionName": REF("UnplayedFn"), "Action": "lambda:InvokeFunction", "Principal": "*",
+            "InvokedViaFunctionUrl": True}},
+
         # ---------- Alerting ----------
         "AlertTopic": {"Type": "AWS::SNS::Topic", "Properties": {
             "TopicName": "nc2-alerts", "DisplayName": "NC2 Alerts", "Tags": TAGS,
@@ -160,6 +203,10 @@ template = {
             "RulesFn", "nc2-rules-errors",
             "/rules couldn't read #league-rules (Message Content Intent or channel permissions) or Discord failed. "
             "Check /aws/lambda/nc2-rules logs."),
+        "UnplayedErrorAlarm": errors_alarm(
+            "UnplayedFn", "nc2-unplayed-errors",
+            "Unplayed-games check failed (Neon API, Discord post, or a commish role name changed). "
+            "Check /aws/lambda/nc2-unplayed logs."),
         "InteractionsErrorAlarm": errors_alarm(
             "Ix", "nc2-interactions-errors",
             "Slash command endpoint crashed. Check /aws/lambda/nc2-interactions logs."),
@@ -227,9 +274,13 @@ template = {
         # ---------- Dashboard ----------
         "Dashboard": {"Type": "AWS::CloudWatch::Dashboard", "Properties": {
             "DashboardName": "nc2-league-ops",
-            "DashboardBody": SUB((ROOT / "infra" / "dashboard.json").read_text())}},
+            "DashboardBody": SUB(json.dumps(json.loads((ROOT / "infra" / "dashboard.json").read_text()),
+                                            separators=(",", ":")))}},
     },
-    "Outputs": {"InteractionsUrl": {
+    "Outputs": {"UnplayedWebhookUrl": {
+        "Description": "Paste into Neon > Administration > Imports > Import webhook",
+        "Value": {"Fn::GetAtt": ["UnplayedUrl", "FunctionUrl"]}},
+        "InteractionsUrl": {
         "Description": "Paste into Discord Developer Portal > General Information > Interactions Endpoint URL",
         "Value": {"Fn::GetAtt": ["IxUrl", "FunctionUrl"]}}},
 }

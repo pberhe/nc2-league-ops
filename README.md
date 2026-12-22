@@ -37,6 +37,13 @@ flowchart LR
 | `/rules scheduling` | A section name (or a start of one, or an alias like `fw` or `trades`) posts that whole section. Discord suggests section names as you type. |
 | `/rules can I move a CB to S` | Anything else is a keyword search: filler words are dropped, and the lines matching the most remaining words are posted, grouped by section. |
 | `/rules` | Lists the sections and links #league-rules. |
+| `/unplayed` | Commish-only: every owner's unplayed games this regular season (force-win losses + fair sims), visible only to the caller. |
+
+**Unplayed-games alerts.** The league rules boot owners who miss more than 8 games in a season. After every import, Neon calls `nc2-unplayed` through its import webhook. The function reads this season's regular-season games (weeks 1–18; no preseason or playoffs) from Neon's public API and counts, per owner:
+- a **force win** against the owner's team (including ones the owner handed over), and
+- a **fair sim**, for both owners.
+
+Neon can't tell an agreed sim or courtesy FW from a no-show, so these are reported as *unplayed*, not *missed*; the commishes judge the reasons. At **6** it posts a heads-up in #commish-corner and at **8** that the owner has reached the limit, pinging @Commish and @co commishes. Each owner is alerted once per level per season (state in one SSM parameter); a new owner on the same team starts fresh. Neon doesn't sign webhook calls, so the webhook only *triggers* a fresh read of Neon: a forged call can't change the counts or repeat alerts.
 
 `/clear-archive` needs **Manage Channels** and replies only to the caller. `/rules` is open to everyone and replies **publicly but silently**: the message is visible in the channel, but it's sent with Discord's suppress-notifications flag and `allowed_mentions: none`, so nobody gets pinged.
 
@@ -106,6 +113,8 @@ The account also has an AWS Budget that alerts at $0.01 of actual spend and at a
 src/janitor/index.py        # cleanup worker: Discord REST, dry run, safety stops, follow-up message
 src/rules/index.py          # /rules worker: reads #league-rules, section or keyword answers, silent public reply
 src/rules_config.json       # /rules section aliases and ignored filler words
+src/unplayed/index.py       # Neon webhook + /unplayed: counts FW losses and fair sims, alerts commishes
+tests/test_unplayed.py      # unit tests for counting rules, thresholds and de-duplication
 src/commands.json           # every slash command definition (registered in one bulk overwrite)
 tests/test_rules.py         # unit tests for rules parsing and answers (run in CI)
 src/interactions/index.js   # Discord HTTPS endpoint: signature check, per-command authz, deferred reply
@@ -139,6 +148,7 @@ Prerequisites: an AWS account, the AWS CLI, Python 3, and a Discord application 
 
 - [x] `/clear-archive` archive cleanup
 - [x] `/rules`: one search box for sections or keywords, read live from #league-rules
+- [x] Unplayed-games alerts (Neon import webhook) and `/unplayed`
 - [x] Error alarms with email alerts
 - [x] Keyless CD from GitHub Actions (OIDC)
 - [ ] Weekly commissioner report (new members, open teams, inactive owners)

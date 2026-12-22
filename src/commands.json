@@ -33,5 +33,10 @@
         "max_length": 60
       }
     ]
+  },
+  {
+    "name": "unplayed",
+    "description": "Unplayed games per owner this regular season (FW losses + fair sims)",
+    "default_member_permissions": "16"
   }
 ]

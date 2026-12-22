@@ -81,6 +81,23 @@ If the bot is down, use Neon's command:
 
 Section lookups match the ALL-CAPS headings in the rules message. If a heading is renamed, update the aliases in `src/rules_config.json` and the autocomplete list (`SECTIONS`) in `src/interactions/index.js`. Add more aliases or filler words in `src/rules_config.json` if members search with words the rules don't use.
 
+## Unplayed-games alerts
+
+Flow: Import in Neon → Neon POSTs `league_import_completed` to the stack output `UnplayedWebhookUrl` → `nc2-unplayed` re-reads Neon and posts to #commish-corner only for owners newly at 6 or 8.
+
+- **Check counts any time:** `/unplayed` (commish only).
+- **Re-send an alert:** remove that owner's key (`season:TEAM:discordId:level`) from the SSM parameter `/nc2/unplayed/alerted`, then re-import or invoke `nc2-unplayed` with `{}`.
+- **Change thresholds or pinged roles:** edit the `WarnAt`, `FlagAt` or `AlertRoles` defaults in `scripts/build_template.py` and push.
+
+### `nc2-unplayed-errors`
+| Message | Likely cause | Fix |
+|---|---|---|
+| `Posted, but found only N of the roles …` | A commish role was renamed | Update `AlertRoles` |
+| `POST /channels/.../messages -> HTTP 403` | Bot lost access to #commish-corner | NC2 Janitor role: View Channel, Send Messages, Mention @everyone/@here/All Roles in #commish-corner |
+| `GET https://neonsportz.com/... -> HTTP …` | Neon API down or changed | Retry later; check Neon's API reference |
+
+No alerts after an import? Check Neon → Administration → Imports → Import webhook: URL is `UnplayedWebhookUrl`, Send automatically is on.
+
 ## Deploys and rollback
 
 - Every push to `main` deploys automatically after validation passes. Watch it under **Actions** in GitHub.
