@@ -67,7 +67,8 @@ def tally(st):
     now = {t["abbrName"]: t["leaguemember"]["user"]["discord_id"]
            for t in pages(f"{N}/teams/?size=100") if t.get("leaguemember")}
     owners = st.setdefault("owners", {})
-    changed = track_owners(owners, season, lg["week"], now)
+    week = lg["week"] if lg["stage"] == 1 else 0  # preseason weeks aren't regular-season weeks
+    changed = track_owners(owners, season, week, now)
     games = pages(f"{N}/games/?size=100&stageIndex=1&seasonIndex={season}")
     return season, lg.get("calendar_year"), count(games, {ab: r["week"] for ab, r in owners.items()}), changed
 

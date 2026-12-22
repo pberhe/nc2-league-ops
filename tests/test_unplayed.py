@@ -123,12 +123,12 @@ class FakeSSM:
 
 class FakeWorld:
     """Neon + Discord as nc2discord.request sees them."""
-    def __init__(self, games, teams, week=6):
-        self.games, self.teams, self.week, self.posts, self.replies = games, teams, week, [], []
+    def __init__(self, games, teams, week=6, stage=1):
+        self.games, self.teams, self.week, self.stage, self.posts = games, teams, week, stage, []
 
     def __call__(self, method, url, body=None, **kw):
         if url == up.N + "/":
-            return {"season": 2, "week": self.week, "calendar_year": 2028}
+            return {"season": 2, "stage": self.stage, "week": self.week, "calendar_year": 2028}
         if url.startswith(up.N + "/teams/"):
             return {"results": self.teams, "next": None}
         if url.startswith(up.N + "/games/"):
@@ -145,8 +145,8 @@ class CheckTests(unittest.TestCase):
         self.ssm = FakeSSM()
         up._c["ssm"] = self.ssm
 
-    def run_check(self, games, teams, week=6):
-        world = FakeWorld(games, teams, week)
+    def run_check(self, games, teams, week=6, stage=1):
+        world = FakeWorld(games, teams, week, stage)
         up.request = world
         up.check()
         return world
@@ -169,6 +169,14 @@ class CheckTests(unittest.TestCase):
         world = self.run_check(later, [new_jets, SEA], week=6)
         self.assertEqual(world.posts, [])  # weeks 0-5 were before he took over, so he has 0
         self.assertEqual(json.loads(self.ssm.value)["owners"]["NYJ"], {"id": "newguy-id", "season": 2, "week": 6})
+
+    def test_owner_change_in_preseason_counts_the_whole_regular_season(self):
+        self.run_check([], [NYJ, SEA], week=0, stage=0)
+        new_jets = team("NYJ", "newguy")
+        self.run_check([], [new_jets, SEA], week=2, stage=0)  # preseason week 3
+        self.assertEqual(json.loads(self.ssm.value)["owners"]["NYJ"]["week"], 0)
+        later = [game(SEA, new_jets, week=w, home_fw=True) for w in range(6)]
+        self.assertEqual(len(self.run_check(later, [new_jets, SEA], week=6).posts), 1)
 
     def test_reads_old_state_format(self):
         self.ssm.value = json.dumps(["2:NYJ:jets-id:6"])
