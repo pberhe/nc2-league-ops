@@ -1,4 +1,4 @@
-# Unplayed-games tracker (see README): Neon import webhook -> alerts, /unplayed -> report
+# Force-loss tracker (see README): Neon import webhook -> alerts, /unplayed -> report
 import base64, json, os, re, time, urllib.request, urllib.error
 E = os.environ
 D = "https://discord.com/api/v10"
@@ -38,20 +38,18 @@ def http(url, m="GET", body=None, bot=False):
 
 
 def count(games):
-    # FW: the team that didn't get it missed. Fair sim: both missed. Owned teams only.
+    # Force loss: the opponent was given the FW. Fair sims don't count. Owned teams only.
     c = {}
     for g in games:
         if g["status"] == 1 or g["stageIndex"] != 1 or g["weekIndex"] > 17:
             continue
-        lost = ([(g["awayTeam"], "fw")] if g["home_fw"] else [(g["homeTeam"], "fw")] if g["away_fw"]
-                else [(g["homeTeam"], "sim"), (g["awayTeam"], "sim")] if g["simmed"] else [])
-        for t, kind in lost:
-            m = (t or {}).get("leaguemember")
-            if m:
-                u = m["user"]
-                r = c.setdefault(t["abbrName"], {"team": t["displayName"], "owner": u["username"],
-                                                 "id": u["discord_id"], "fw": 0, "sim": 0})
-                r[kind] += 1
+        t = g["awayTeam"] if g["home_fw"] else g["homeTeam"] if g["away_fw"] else None
+        m = (t or {}).get("leaguemember")
+        if m:
+            u = m["user"]
+            r = c.setdefault(t["abbrName"], {"team": t["displayName"], "owner": u["username"],
+                                             "id": u["discord_id"], "fl": 0})
+            r["fl"] += 1
     return c
 
 
@@ -70,7 +68,7 @@ def due(season, c, seen):
     # [(level, abbr, row)] for owners newly at WARN or FLAG; only the higher level if both are new
     out = []
     for ab, r in sorted(c.items()):
-        n = r["fw"] + r["sim"]
+        n = r["fl"]
         new = [lv for lv in (WARN, FLAG) if n >= lv and f"{season}:{ab}:{r['id']}:{lv}" not in seen]
         if new:
             out.append((max(new), ab, r))
@@ -78,9 +76,8 @@ def due(season, c, seen):
 
 
 def line(lv, ab, r):
-    n = r["fw"] + r["sim"]
-    tag = "\U0001F6A8 reached the limit" if lv == FLAG else "\u26A0\uFE0F heads-up"
-    return f"{tag}: **{r['team']}** ({r['owner']}): {n} unplayed ({r['fw']} FW losses, {r['sim']} fair sims)"
+    tag = "\U0001F6A8 reached the limit (boot)" if lv == FLAG else "\u26A0\uFE0F heads-up"
+    return f"{tag}: **{r['team']}** ({r['owner']}): {r['fl']} force losses"
 
 
 def norm(s):
@@ -98,7 +95,7 @@ def check():
     if todo:
         want = {norm(x) for x in E["ALERT_ROLES"].split(",")}
         ids = [r["id"] for r in http(f"{D}/guilds/{E['GUILD_ID']}/roles", bot=True) if norm(r["name"]) in want]
-        text = " ".join(f"<@&{i}>" for i in ids) + f"\n**Unplayed games, {year} regular season** (warn {WARN}, limit {FLAG})\n"
+        text = " ".join(f"<@&{i}>" for i in ids) + f"\n**Force losses, {year} regular season** (warn {WARN}, boot at {FLAG})\n"
         http(f"{D}/channels/{E['COMMISH_CHANNEL_ID']}/messages", "POST",
              {"content": text + "\n".join(line(*t) for t in todo), "allowed_mentions": {"roles": ids}}, bot=True)
         for lv, ab, r in todo:
@@ -120,7 +117,7 @@ def handler(ev, ctx):
     if ev.get("action") != "report":
         return check()
     season, year, c = tally()
-    rows = sorted(c.items(), key=lambda x: -(x[1]["fw"] + x[1]["sim"]))
-    body = "\n".join(f"`{r['fw'] + r['sim']:>2}` **{ab}** {r['owner']} ({r['fw']} FW, {r['sim']} sim)" for ab, r in rows)
+    rows = sorted(c.items(), key=lambda x: -x[1]["fl"])
+    body = "\n".join(f"`{r['fl']:>2}` **{ab}** {r['owner']}" for ab, r in rows)
     http(f"{D}/webhooks/{E['APP_ID']}/{ev['interaction_token']}/messages/@original", "PATCH",
-         {"content": f"**Unplayed games, {year} regular season** (warn {WARN}, limit {FLAG})\n" + (body or "None yet.")})
+         {"content": f"**Force losses, {year} regular season** (warn {WARN}, boot at {FLAG})\n" + (body or "None yet.")})

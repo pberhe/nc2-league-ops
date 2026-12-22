@@ -36,7 +36,7 @@
   },
   {
     "name": "unplayed",
-    "description": "Unplayed games per owner this regular season (FW losses + fair sims)",
+    "description": "Force losses per owner this regular season (boot at 8)",
     "default_member_permissions": "16"
   }
 ]

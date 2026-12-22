@@ -81,11 +81,11 @@ If the bot is down, use Neon's command:
 
 Section lookups match the ALL-CAPS headings in the rules message. If a heading is renamed, update the aliases in `src/rules_config.json` and the autocomplete list (`SECTIONS`) in `src/interactions/index.js`. Add more aliases or filler words in `src/rules_config.json` if members search with words the rules don't use.
 
-## Unplayed-games alerts
+## Force-loss alerts
 
-Flow: Import in Neon → Neon POSTs `league_import_completed` to the stack output `UnplayedWebhookUrl` → `nc2-unplayed` re-reads Neon and posts to #commish-corner only for owners newly at 6 or 8.
+Flow: Import in Neon → Neon POSTs `league_import_completed` to the stack output `UnplayedWebhookUrl` → `nc2-unplayed` re-reads Neon and posts to #commish-corner only for owners newly at 6 (heads-up) or 8 (boot) force losses.
 
-- **Check counts any time:** `/unplayed` (commish only).
+- **Check counts any time:** `/unplayed` (commish only). A force loss is a regular-season game where the opponent was given the FW; fair sims don't count.
 - **Re-send an alert:** remove that owner's key (`season:TEAM:discordId:level`) from the SSM parameter `/nc2/unplayed/alerted`, then re-import or invoke `nc2-unplayed` with `{}`.
 - **Change thresholds or pinged roles:** edit the `WarnAt`, `FlagAt` or `AlertRoles` defaults in `scripts/build_template.py` and push.
 

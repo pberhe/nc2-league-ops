@@ -24,25 +24,23 @@ NYJ, SEA, CPU = team("NYJ", "jets"), team("SEA", "shark"), team("CHI")
 
 
 class CountTests(unittest.TestCase):
-    def test_force_win_counts_against_the_team_that_did_not_get_it(self):
-        c = up.count([game(SEA, NYJ, home_fw=True), game(SEA, NYJ, away_fw=True)])
-        self.assertEqual((c["NYJ"]["fw"], c["SEA"]["fw"]), (1, 1))
+    def test_force_win_is_a_force_loss_for_the_other_team(self):
+        c = up.count([game(SEA, NYJ, home_fw=True), game(SEA, NYJ, home_fw=True), game(SEA, NYJ, away_fw=True)])
+        self.assertEqual((c["NYJ"]["fl"], c["SEA"]["fl"]), (2, 1))
 
-    def test_fair_sim_counts_for_both_owners(self):
-        c = up.count([game(SEA, NYJ, simmed=True)])
-        self.assertEqual((c["NYJ"]["sim"], c["SEA"]["sim"]), (1, 1))
+    def test_fair_sims_do_not_count(self):
+        self.assertEqual(up.count([game(SEA, NYJ, simmed=True)]), {})
 
     def test_played_games_do_not_count(self):
         self.assertEqual(up.count([game(SEA, NYJ)]), {})
 
     def test_cpu_teams_are_skipped(self):
-        c = up.count([game(CPU, NYJ, simmed=True)])
-        self.assertEqual(list(c), ["NYJ"])
+        self.assertEqual(up.count([game(NYJ, CPU, home_fw=True)]), {})
 
     def test_preseason_playoffs_and_unplayed_status_are_excluded(self):
-        c = up.count([game(SEA, NYJ, stage=0, simmed=True),     # preseason
-                      game(SEA, NYJ, week=18, simmed=True),     # wild card (playoffs)
-                      game(SEA, NYJ, status=1, simmed=True)])   # not played yet
+        c = up.count([game(SEA, NYJ, stage=0, home_fw=True),     # preseason
+                      game(SEA, NYJ, week=18, home_fw=True),     # wild card (playoffs)
+                      game(SEA, NYJ, status=1, home_fw=True)])   # not played yet
         self.assertEqual(c, {})
 
     def test_last_regular_season_week_counts(self):
@@ -51,17 +49,17 @@ class CountTests(unittest.TestCase):
 
 class DueTests(unittest.TestCase):
     def rows(self, n):
-        return {"NYJ": {"team": "Jets", "owner": "jets", "id": "jets-id", "fw": n, "sim": 0}}
+        return {"NYJ": {"team": "Jets", "owner": "jets", "id": "jets-id", "fl": n}}
 
     def test_below_warn_is_quiet(self):
         self.assertEqual(up.due(2, self.rows(5), set()), [])
 
-    def test_warn_then_flag_once_each(self):
+    def test_warn_then_boot_once_each(self):
         self.assertEqual([t[0] for t in up.due(2, self.rows(6), set())], [6])
         self.assertEqual(up.due(2, self.rows(7), {"2:NYJ:jets-id:6"}), [])
         self.assertEqual([t[0] for t in up.due(2, self.rows(8), {"2:NYJ:jets-id:6"})], [8])
 
-    def test_jumping_past_both_posts_only_the_limit(self):
+    def test_jumping_past_both_posts_only_the_boot_alert(self):
         self.assertEqual([t[0] for t in up.due(2, self.rows(9), set())], [8])
 
     def test_new_owner_or_new_season_alerts_again(self):
@@ -69,6 +67,10 @@ class DueTests(unittest.TestCase):
         r = self.rows(6)
         r["NYJ"]["id"] = "new-owner-id"
         self.assertEqual(len(up.due(2, r, {"2:NYJ:jets-id:6"})), 1)
+
+    def test_alert_line(self):
+        self.assertIn("8 force losses", up.line(8, "NYJ", self.rows(8)["NYJ"]))
+        self.assertIn("boot", up.line(8, "NYJ", self.rows(8)["NYJ"]))
 
 
 class RoleNameTests(unittest.TestCase):
