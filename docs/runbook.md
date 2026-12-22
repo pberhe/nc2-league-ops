@@ -86,6 +86,7 @@ Section lookups match the ALL-CAPS headings in the rules message. If a heading i
 Flow: Import in Neon → Neon POSTs `league_import_completed` to the stack output `UnplayedWebhookUrl` → `nc2-unplayed` re-reads Neon and posts to #commish-corner only for owners newly at 6 (heads-up) or 8 (boot) force losses.
 
 - **Check counts any time:** `/unplayed` (commish only). A force loss is a regular-season game where the opponent was given the FW; fair sims don't count.
+- **Owner history:** the SSM parameter `/nc2/unplayed/alerted` holds `owners` (team → owner's Discord id, season, first counted week) and `alerted` (keys `season:TEAM:discordId:level`). If a new owner's start week is wrong, edit that team's `week` there.
 - **Re-send an alert:** remove that owner's key (`season:TEAM:discordId:level`) from the SSM parameter `/nc2/unplayed/alerted`, then re-import or invoke `nc2-unplayed` with `{}`.
 - **Change thresholds or pinged roles:** edit the `WarnAt`, `FlagAt` or `AlertRoles` defaults in `scripts/build_template.py` and push.
 

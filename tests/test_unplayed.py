@@ -1,8 +1,9 @@
-import importlib.util, os, pathlib, sys, unittest
+import importlib.util, json, os, pathlib, sys, unittest
 
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "src/layer/python"))  # the nc2discord layer
-os.environ.update(NEON_LEAGUE="NC3", WARN_AT="6", FLAG_AT="8")
+os.environ.update(NEON_LEAGUE="NC3", WARN_AT="6", FLAG_AT="8", STATE_PARAM="/state",
+                  ALERT_ROLES="Commish,co commishes", GUILD_ID="g", COMMISH_CHANNEL_ID="cc", APP_ID="app")
 spec = importlib.util.spec_from_file_location("unplayed", ROOT / "src/unplayed/index.py")
 up = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(up)
@@ -101,6 +102,91 @@ class WebhookTests(unittest.TestCase):
         import base64
         b = base64.b64encode(b'{"event": "league_import_completed"}').decode()
         self.assertEqual(self.call(b, b64=True)["statusCode"], 202)
+
+
+class FakeSSM:
+    class exceptions:
+        class ParameterNotFound(Exception):
+            pass
+
+    def __init__(self):
+        self.value = None
+
+    def get_parameter(self, Name):
+        if self.value is None:
+            raise self.exceptions.ParameterNotFound()
+        return {"Parameter": {"Value": self.value}}
+
+    def put_parameter(self, Name, Value, **kw):
+        self.value = Value
+
+
+class FakeWorld:
+    """Neon + Discord as nc2discord.request sees them."""
+    def __init__(self, games, teams, week=6):
+        self.games, self.teams, self.week, self.posts, self.replies = games, teams, week, [], []
+
+    def __call__(self, method, url, body=None, **kw):
+        if url == up.N + "/":
+            return {"season": 2, "week": self.week, "calendar_year": 2028}
+        if url.startswith(up.N + "/teams/"):
+            return {"results": self.teams, "next": None}
+        if url.startswith(up.N + "/games/"):
+            return {"results": self.games, "next": None}
+        if url.endswith("/roles"):
+            return [{"id": "r1", "name": "Commish"}, {"id": "r2", "name": "Co Commishes"}, {"id": "r3", "name": "Members"}]
+        if method == "POST":
+            return self.posts.append(body)
+        raise AssertionError(f"unexpected {method} {url}")
+
+
+class CheckTests(unittest.TestCase):
+    def setUp(self):
+        self.ssm = FakeSSM()
+        up._c["ssm"] = self.ssm
+
+    def run_check(self, games, teams, week=6):
+        world = FakeWorld(games, teams, week)
+        up.request = world
+        up.check()
+        return world
+
+    def six_losses(self, loser, weeks=range(6)):
+        return [game(SEA, loser, week=w, home_fw=True) for w in weeks]
+
+    def test_alerts_once_then_stays_quiet(self):
+        first = self.run_check(self.six_losses(NYJ), [NYJ, SEA])
+        self.assertEqual(len(first.posts), 1)
+        self.assertIn("<@&r1> <@&r2>", first.posts[0]["content"])
+        self.assertEqual(first.posts[0]["allowed_mentions"], {"roles": ["r1", "r2"]})
+        again = self.run_check(self.six_losses(NYJ), [NYJ, SEA])
+        self.assertEqual(again.posts, [])
+
+    def test_new_owner_starts_from_zero(self):
+        self.run_check(self.six_losses(NYJ, range(5)), [NYJ, SEA], week=5)  # 5 losses, old owner on record
+        new_jets = team("NYJ", "newguy")
+        later = [game(SEA, new_jets, week=w, home_fw=True) for w in range(6)]  # Neon shows the new owner on all games
+        world = self.run_check(later, [new_jets, SEA], week=6)
+        self.assertEqual(world.posts, [])  # weeks 0-5 were before he took over, so he has 0
+        self.assertEqual(json.loads(self.ssm.value)["owners"]["NYJ"], {"id": "newguy-id", "season": 2, "week": 6})
+
+    def test_reads_old_state_format(self):
+        self.ssm.value = json.dumps(["2:NYJ:jets-id:6"])
+        self.assertEqual(self.run_check(self.six_losses(NYJ), [NYJ, SEA]).posts, [])
+
+
+class ReportTests(unittest.TestCase):
+    def test_neon_down_still_replies_and_raises(self):
+        up._c["ssm"] = FakeSSM()
+        replies = []
+        up.edit_reply = lambda tok, body: replies.append(body)
+
+        def broken(method, url, **kw):
+            raise RuntimeError("GET neon -> HTTP 503")
+        up.request = broken
+        with self.assertRaises(RuntimeError):
+            up.handler({"action": "report", "interaction_token": "t"}, None)
+        self.assertIn("Couldn't reach Neon", replies[0]["content"])
 
 
 class RoleNameTests(unittest.TestCase):

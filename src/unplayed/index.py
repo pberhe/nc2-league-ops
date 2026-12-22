@@ -14,15 +14,16 @@ def aws(name):
     return _c[name]
 
 
-def count(games):
+def count(games, since=None):
     # Force loss: the opponent was given the FW. Fair sims don't count. Owned teams only.
-    c = {}
+    # since: {team: first week of its current owner}; earlier games belonged to someone else.
+    c, since = {}, since or {}
     for g in games:
         if g["status"] == 1 or g["stageIndex"] != 1 or g["weekIndex"] > 17:
             continue
         t = g["awayTeam"] if g["home_fw"] else g["homeTeam"] if g["away_fw"] else None
         m = (t or {}).get("leaguemember")
-        if m:
+        if m and g["weekIndex"] >= since.get(t["abbrName"], 0):
             u = m["user"]
             r = c.setdefault(t["abbrName"], {"team": t["displayName"], "owner": u["username"],
                                              "id": u["discord_id"], "fl": 0})
@@ -30,15 +31,45 @@ def count(games):
     return c
 
 
-def tally():
-    lg = request("GET", N + "/", bot=False)
-    url = f"{N}/games/?size=100&stageIndex=1&seasonIndex={lg['season']}"
-    games = []
+def pages(url):
+    out = []
     while url:
         j = request("GET", url, bot=False)
-        games += j["results"]
+        out += j["results"]
         url = j.get("next")
-    return lg["season"], lg.get("calendar_year"), count(games)
+    return out
+
+
+def load_state():
+    try:
+        st = json.loads(aws("ssm").get_parameter(Name=E["STATE_PARAM"])["Parameter"]["Value"])
+    except aws("ssm").exceptions.ParameterNotFound:
+        st = {}
+    return st if isinstance(st, dict) else {"alerted": st}  # older format: just the alert keys
+
+
+def track_owners(owners, season, week, now):
+    # owners: {team: {"id", "season", "week"}}; now: {team: current owner's Discord id}.
+    # A new owner (or a new season) starts that team's count at the current week (0 = from the start).
+    changed = False
+    for ab, uid in now.items():
+        rec = owners.get(ab)
+        if rec is None or rec["season"] != season:
+            owners[ab], changed = {"id": uid, "season": season, "week": 0}, True
+        elif rec["id"] != uid:
+            owners[ab], changed = {"id": uid, "season": season, "week": week}, True
+    return changed
+
+
+def tally(st):
+    lg = request("GET", N + "/", bot=False)
+    season = lg["season"]
+    now = {t["abbrName"]: t["leaguemember"]["user"]["discord_id"]
+           for t in pages(f"{N}/teams/?size=100") if t.get("leaguemember")}
+    owners = st.setdefault("owners", {})
+    changed = track_owners(owners, season, lg["week"], now)
+    games = pages(f"{N}/games/?size=100&stageIndex=1&seasonIndex={season}")
+    return season, lg.get("calendar_year"), count(games, {ab: r["week"] for ab, r in owners.items()}), changed
 
 
 def due(season, c, seen):
@@ -62,12 +93,9 @@ def norm(s):
 
 
 def check():
-    season, year, c = tally()
-    p = E["STATE_PARAM"]
-    try:
-        seen = set(json.loads(aws("ssm").get_parameter(Name=p)["Parameter"]["Value"]))
-    except aws("ssm").exceptions.ParameterNotFound:
-        seen = set()
+    st = load_state()
+    season, year, c, changed = tally(st)
+    seen = set(st.get("alerted", []))
     todo = due(season, c, seen)
     if todo:
         want = {norm(x) for x in E["ALERT_ROLES"].split(",")}
@@ -77,10 +105,12 @@ def check():
                 {"content": text + "\n".join(line(*t) for t in todo), "allowed_mentions": {"roles": ids}})
         for lv, ab, r in todo:
             seen |= {f"{season}:{ab}:{r['id']}:{x}" for x in (WARN, FLAG) if x <= lv}
-        keep = sorted(k for k in seen if k.startswith(f"{season}:"))
-        aws("ssm").put_parameter(Name=p, Value=json.dumps(keep), Type="String", Overwrite=True)
-        if len(ids) < len(want):
-            raise RuntimeError(f"Posted, but found only {len(ids)} of the roles {E['ALERT_ROLES']}")
+    if todo or changed:
+        st["alerted"] = sorted(k for k in seen if k.startswith(f"{season}:"))
+        # shortcut: one standard SSM parameter holds 4 KB (~32 teams of state fits), use DynamoDB if it grows
+        aws("ssm").put_parameter(Name=E["STATE_PARAM"], Value=json.dumps(st), Type="String", Overwrite=True)
+    if todo and len(ids) < len(want):
+        raise RuntimeError(f"Posted, but found only {len(ids)} of the roles {E['ALERT_ROLES']}")
     print(json.dumps({"season": season, "alerts": [t[1] for t in todo]}))
 
 
@@ -105,9 +135,13 @@ def handler(ev, ctx):
         return webhook(ev, ctx)
     if ev.get("action") != "report":
         return check()
-    season, year, c = tally()
-    rows = sorted(c.items(), key=lambda x: -x[1]["fl"])
-    body = "\n".join(f"`{r['fl']:>2}` **{ab}** {r['owner']}" for ab, r in rows)
-    edit_reply(ev["interaction_token"], {
-        "content": f"**Force losses, {year} regular season** (warn {WARN}, boot at {FLAG})\n" + (body or "None yet."),
-        "allowed_mentions": {"parse": []}})
+    try:
+        st = load_state()
+        season, year, c, _ = tally(st)  # owner changes are only saved by check(), after an import
+        rows = sorted(c.items(), key=lambda x: -x[1]["fl"])
+        body = "\n".join(f"`{r['fl']:>2}` **{ab}** {r['owner']}" for ab, r in rows)
+        text = f"**Force losses, {year} regular season** (warn {WARN}, boot at {FLAG})\n" + (body or "None yet.")
+    except Exception:
+        edit_reply(ev["interaction_token"], {"content": "Couldn't reach Neon right now. Try again in a few minutes."})
+        raise  # still counts as an error, so the alarm fires
+    edit_reply(ev["interaction_token"], {"content": text, "allowed_mentions": {"parse": []}})

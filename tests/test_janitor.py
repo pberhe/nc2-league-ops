@@ -18,13 +18,16 @@ def chan(id_, parent, name=None):
 
 class FakeDiscord:
     """Stands in for nc2discord.request: serves a channel list, records deletes."""
-    def __init__(self, channels):
-        self.channels, self.deleted = channels, []
+    def __init__(self, channels, gone=()):
+        self.channels, self.deleted, self.gone = channels, [], set(gone)
 
     def __call__(self, method, url, body=None, **kw):
         if method == "GET":
             return self.channels
-        self.deleted.append(url.rsplit("/", 1)[1])
+        cid = url.rsplit("/", 1)[1]
+        if cid in self.gone:
+            raise RuntimeError(f"DELETE /channels/{cid} -> HTTP 404: Unknown Channel")
+        self.deleted.append(cid)
 
 
 class CleanupTests(unittest.TestCase):
@@ -55,6 +58,11 @@ class CleanupTests(unittest.TestCase):
     def test_missing_archive_category_stops_the_run(self):
         with self.assertRaisesRegex(RuntimeError, "found 0"):
             self.run_cleanup([cat("200", "Weekly Games"), chan("1", "200")])
+
+    def test_channel_already_deleted_is_not_a_failure(self):
+        jan.request = FakeDiscord([cat("100", "Game Archive"), chan("1", "100"), chan("2", "100")], gone={"1"})
+        out = jan.cleanup(False)
+        self.assertEqual((out["failed"], len(out["deleted"])), ([], 2))
 
     def test_more_than_max_deletes_stops_before_deleting(self):
         chans = [cat("100", "Game Archive")] + [chan(str(i), "100") for i in range(1, 42)]

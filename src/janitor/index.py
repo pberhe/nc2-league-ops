@@ -23,7 +23,10 @@ def cleanup(dry):
             request("DELETE", f"/channels/{c['id']}", headers={"X-Audit-Log-Reason": "NC2 Janitor"})
             out["deleted"].append(c["name"])
         except Exception as e:
-            out["failed"].append(f"{c['name']}: {e}")
+            if "HTTP 404" in str(e):  # already gone, e.g. a second /clear-archive at the same time
+                out["deleted"].append(c["name"])
+            else:
+                out["failed"].append(f"{c['name']}: {e}")
     return out
 
 
