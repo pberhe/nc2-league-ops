@@ -12,7 +12,7 @@ The whole stack is defined in one CloudFormation template and runs inside the AW
 flowchart LR
     U[Commissioner<br>/clear-archive] --> D[Discord]
     D -- signed HTTPS POST --> FU[Lambda function URL]
-    FU --> IX[nc2-interactions<br>Node.js 22]
+    FU --> IX[nc2-interactions<br>Node.js 24]
     IX -- verify Ed25519 signature<br>check Manage Channels --> IX
     IX -- deferred reply under 3s --> D
     IX -- async invoke --> J[nc2-archive-janitor<br>Python 3.13]
@@ -45,8 +45,6 @@ flowchart LR
 
 **Rules are read live, never copied.** The `nc2-rules` function fetches the rules message from #league-rules on each call and splits it on the `---` lines between sections, so commishes keep editing the Discord message and `/rules` always matches it. Its role can read the bot token and nothing else, so it can't delete anything.
 
-Replies are ephemeral, so only the person who ran the command sees them.
-
 ## Reliability and security practices
 
 - **One-step for the commissioner, safe for everything else.** `/clear-archive` deletes in one step. Any invocation that doesn't come from the slash command (console, tests, scripts) is a dry run unless it explicitly asks to delete.
@@ -57,7 +55,7 @@ Replies are ephemeral, so only the person who ran the command sees them.
 - **Authenticated endpoint.** Every request is checked against Discord's Ed25519 signature. Unsigned requests get a `401`.
 - **Authorization in depth.** The command is registered with `default_member_permissions = Manage Channels`, and the handler checks the caller's permission bits again server-side. It also rejects requests from any other server.
 - **Least-privilege IAM.**
-  - The interactions role can invoke only the Janitor.
+  - The interactions role can invoke only the three worker functions (Janitor, Rules, Unplayed).
   - The Janitor role can read only its one SSM parameter, and can decrypt through KMS only via SSM.
 - **No secrets in code or in this repo.** The bot token lives in an SSM SecureString. Discord IDs and the alert email are deploy-time parameters.
 - **Rate-limit aware.** It honors Discord `429 retry_after` and retries.
@@ -86,7 +84,7 @@ flowchart LR
 ```
 
 - **No AWS keys stored anywhere.** The deploy job trades a GitHub OIDC token for temporary credentials.
-- **Narrow trust policy.** The deploy role trusts only the `production` environment of this repo. The `sub` claim it matches includes GitHub's immutable owner and repo IDs (`repo:pberhe@<owner-id>/nc2-league-ops@<repo-id>:environment:production`), so a deleted and re-created repo with the same name can't take over the role. The environment itself the `production` environment accepts deployments only from `main`. Pull requests and other branches run validation but can't assume the role.
+- **Narrow trust policy.** The deploy role trusts only the `production` environment of this repo. The `sub` claim it matches includes GitHub's immutable owner and repo IDs (`repo:pberhe@<owner-id>/nc2-league-ops@<repo-id>:environment:production`), so a deleted and re-created repo with the same name can't take over the role. The `production` environment accepts deployments only from `main`. Pull requests and other branches run validation but can't assume the role.
 - **Split privileges.** The deploy role can only create and execute change sets on this one stack and pass one role. CloudFormation does the actual work as `cfn-exec-nc2`, which is scoped to `nc2-*` Lambdas, roles, log groups, alarms and the alert topic. It can attach only the basic Lambda execution managed policy. It may also manage metric filters on `nc2-*` log groups, `nc2-*` EventBridge rules and `nc2-*` dashboards.
 - **Packaging.** `scripts/deploy.sh` runs `aws cloudformation package`, which zips each `src/` folder to a private S3 bucket (public access blocked, objects expire after 30 days) before deploying.
 - **One deploy at a time.** A concurrency group serializes deploys. `--no-fail-on-empty-changeset` keeps docs-only commits green.
@@ -97,7 +95,7 @@ flowchart LR
 Everything here stays within the always-free tier:
 
 - **Lambda:** 1M requests/month free. Usage is a few hundred.
-- **CloudWatch:** 10 alarms, 10 custom metrics and 3 dashboards free. This stack uses 7 alarms, 2 custom metrics (from log metric filters) and 1 dashboard.
+- **CloudWatch:** 10 alarms, 10 custom metrics and 3 dashboards free. This stack uses 9 alarms, 2 custom metrics (from log metric filters) and 1 dashboard.
 - **EventBridge:** the hourly canary schedule is free; its ~720 Lambda runs a month are well inside the Lambda free tier.
 - **SNS email:** free at this volume.
 - **SSM Parameter Store:** standard parameters are free.
@@ -120,6 +118,7 @@ infra/dashboard.json        # CloudWatch dashboard body (SLO tiles, alarms, logs
 docs/slo.md                 # SLOs, error budget policy, what each alarm covers
 scripts/build_template.py   # builds the CloudFormation template; code paths point at src/ folders
 src/layer/python/nc2discord.py  # shared bot-token + Discord/HTTP helper, deployed as the nc2-discord Lambda layer
+tests/test_nc2discord.py    # shared HTTP helper: rate-limit waits, no retry on other errors
 tests/test_janitor.py       # cleanup only touches Game Archive; safety stops
 tests/interactions.test.js  # endpoint: Discord signature, Manage Channels gate, server check (node --test, no deps)
 scripts/deploy.sh           # build + deploy + register the slash command
@@ -151,7 +150,6 @@ Prerequisites: an AWS account, the AWS CLI, Python 3, and a Discord application 
 - [x] Force-loss alerts (Neon import webhook) and `/unplayed`
 - [x] Error alarms with email alerts
 - [x] Keyless CD from GitHub Actions (OIDC)
-- [ ] Weekly commissioner report (new members, open teams, inactive owners)
 - [ ] Madden Companion App export pipeline (API → S3 → DynamoDB) for stats and power rankings
 - [x] SLOs, error budget and a CloudWatch dashboard as code ([docs/slo.md](docs/slo.md))
 - [x] Hourly config canary for the Discord wiring

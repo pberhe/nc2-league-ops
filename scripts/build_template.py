@@ -111,7 +111,7 @@ template = {
                               {"Fn::GetAtt": ["UnplayedFn", "Arn"]}]}]}}]}},
         "IxLogs": log_group("nc2-interactions"),
         "Ix": {"Type": "AWS::Lambda::Function", "DependsOn": "IxLogs", "Properties": {
-            "FunctionName": "nc2-interactions", "Runtime": "nodejs22.x", "Handler": "index.handler",
+            "FunctionName": "nc2-interactions", "Runtime": "nodejs24.x", "Handler": "index.handler",
             "Role": {"Fn::GetAtt": ["IxRole", "Arn"]}, "Timeout": 5, "MemorySize": 256,
             "Architectures": ["arm64"], "Tags": TAGS,
             "Description": "Discord interactions endpoint for NC2 slash commands",

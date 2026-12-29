@@ -70,7 +70,7 @@ If the bot is down, use Neon's command:
 
 ## `/rules`
 
-`/rules` reads the longest of the last 50 messages in #league-rules and splits it on `---` lines. A section needs an ALL-CAPS heading line (like `TRADING`). A chunk without one, like the Penalty note, is attached to the section before it.
+`/rules` reads the longest pinned message in #league-rules (if none is 200+ characters, the longest of the last 50 messages) and splits it on `---` lines. A section needs an ALL-CAPS heading line (like `TRADING`). A chunk without one, like the Penalty note, is attached to the section before it.
 
 ### `nc2-rules-errors`
 | Message | Likely cause | Fix |
@@ -79,7 +79,7 @@ If the bot is down, use Neon's command:
 | `HTTP 403` on `/channels/.../messages` | Same as above (channel permission) | Same as above |
 | `HTTP 404` | #league-rules was deleted or re-created | Update the `RulesChannelId` parameter default in `scripts/build_template.py` and push |
 
-Section lookups match the ALL-CAPS headings in the rules message. If a heading is renamed, update the aliases in `src/rules_config.json` and the autocomplete list (`SECTIONS`) in `src/interactions/index.js`. Add more aliases or filler words in `src/rules_config.json` if members search with words the rules don't use.
+Section lookups match the ALL-CAPS headings in the rules message. If a heading is renamed, update `aliases` and `sections` (the autocomplete list) in `src/rules_config.json`. Add more aliases or filler words in `src/rules_config.json` if members search with words the rules don't use.
 
 ## Force-loss alerts
 
