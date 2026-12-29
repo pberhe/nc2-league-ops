@@ -50,14 +50,13 @@ def load_state():
 
 def track_owners(owners, season, week, now):
     # owners: {team: {"id", "season", "week"}}; now: {team: current owner's Discord id}.
-    # A new owner (or a new season) starts that team's count at the current week (0 = from the start).
+    # A new owner starts at the current week; the same owner in a new season starts at 0 (the beginning).
     changed = False
     for ab, uid in now.items():
         rec = owners.get(ab)
-        if rec is None or rec["season"] != season:
-            owners[ab], changed = {"id": uid, "season": season, "week": 0}, True
-        elif rec["id"] != uid:
-            owners[ab], changed = {"id": uid, "season": season, "week": week}, True
+        if rec is None or rec["season"] != season or rec["id"] != uid:
+            start = week if rec and rec["id"] != uid else 0
+            owners[ab], changed = {"id": uid, "season": season, "week": start}, True
     return changed
 
 
@@ -67,8 +66,10 @@ def tally(st):
     now = {t["abbrName"]: t["leaguemember"]["user"]["discord_id"]
            for t in pages(f"{N}/teams/?size=100") if t.get("leaguemember")}
     owners = st.setdefault("owners", {})
-    week = lg["week"] if lg["stage"] == 1 else 0  # preseason weeks aren't regular-season weeks
-    changed = track_owners(owners, season, week, now)
+    # Preseason: the whole season is ahead (0). After the season: it is all behind (18, past the last week).
+    week = {0: 0, 1: lg["week"]}.get(lg["stage"], 18)
+    # Offseason changes aren't saved: preseason records them, so a new owner's next season counts from week 1.
+    changed = track_owners(owners, season, week, now) and lg["stage"] in (0, 1)
     games = pages(f"{N}/games/?size=100&stageIndex=1&seasonIndex={season}")
     return season, lg.get("calendar_year"), count(games, {ab: r["week"] for ab, r in owners.items()}), changed
 

@@ -178,6 +178,31 @@ class CheckTests(unittest.TestCase):
         later = [game(SEA, new_jets, week=w, home_fw=True) for w in range(6)]
         self.assertEqual(len(self.run_check(later, [new_jets, SEA], week=6).posts), 1)
 
+    def test_offseason_takeover_does_not_inherit_the_old_owners_losses(self):
+        self.run_check(self.six_losses(NYJ, range(5)), [NYJ, SEA], week=17)
+        new_jets = team("NYJ", "newguy")
+        games = [game(SEA, new_jets, week=w, home_fw=True) for w in range(8)]
+        self.assertEqual(self.run_check(games, [new_jets, SEA], week=1, stage=2).posts, [])  # Neon still on the old season
+
+    def test_offseason_takeover_still_counts_the_next_season(self):
+        # Even if Neon moves to the new season (2) while it still shows the offseason
+        self.ssm.value = json.dumps({"owners": {"NYJ": {"id": "jets-id", "season": 1, "week": 0}}})
+        new_jets = team("NYJ", "newguy")
+        self.run_check([], [new_jets, SEA], week=1, stage=2)
+        self.run_check([], [new_jets, SEA], week=0, stage=0)
+        games = [game(SEA, new_jets, week=w, home_fw=True) for w in range(6)]
+        self.assertEqual(len(self.run_check(games, [new_jets, SEA], week=6).posts), 1)
+
+    def test_owner_last_seen_in_an_older_season_is_replaced_midseason(self):
+        self.ssm.value = json.dumps({"owners": {"NYJ": {"id": "jets-id", "season": 1, "week": 0}}})
+        new_jets = team("NYJ", "newguy")
+        games = [game(SEA, new_jets, week=w, home_fw=True) for w in range(6)]
+        self.assertEqual(self.run_check(games, [new_jets, SEA], week=8).posts, [])
+
+    def test_same_owner_in_a_new_season_counts_from_week_1(self):
+        self.ssm.value = json.dumps({"owners": {"NYJ": {"id": "jets-id", "season": 1, "week": 9}}})
+        self.assertEqual(len(self.run_check(self.six_losses(NYJ), [NYJ, SEA], week=6).posts), 1)
+
     def test_reads_old_state_format(self):
         self.ssm.value = json.dumps(["2:NYJ:jets-id:6"])
         self.assertEqual(self.run_check(self.six_losses(NYJ), [NYJ, SEA]).posts, [])
